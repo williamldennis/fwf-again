@@ -31,6 +31,35 @@ onRecordUpdate((e) => {
     }
 }, "users");
 
+// A phone's push token belongs to whoever signed in last on it. Without this,
+// signing out offline and into another account leaves both accounts on the same
+// token, so one person gets the other's garden notifications.
+onRecordUpdate((e) => {
+    const original = e.record.original();
+    const oldToken = original ? original.getString("push_token") : "";
+    const token = e.record.getString("push_token");
+
+    e.next();
+
+    if (!token || token === oldToken) return;
+    try {
+        const others = e.app.findRecordsByFilter(
+            "users",
+            "push_token = {:token} && id != {:id}",
+            "",
+            0,
+            0,
+            { token: token, id: e.record.id }
+        );
+        for (const other of others) {
+            other.set("push_token", "");
+            e.app.save(other);
+        }
+    } catch (err) {
+        e.app.logger().error("[fwf] clearing duplicate push token failed", "user", e.record.id, "error", String(err));
+    }
+}, "users");
+
 // New plants start their growth clock at planting time.
 onRecordCreate((e) => {
     if (!e.record.getString("growth_updated_at")) {
@@ -150,6 +179,9 @@ routerAdd(
         if (!gardenOwnerId || !plantId || !isFinite(slot) || slot < 0 || Math.floor(slot) !== slot) {
             throw new BadRequestError("gardenOwnerId, slot and plantId are required.");
         }
+        if (!fwf.canTendGarden(e.app, userId, gardenOwnerId)) {
+            throw new ForbiddenError("You can only plant in your own or a friend's garden.");
+        }
 
         let result = null;
         e.app.runInTransaction((txApp) => {
@@ -236,6 +268,10 @@ routerAdd(
             }
             if (planted.getString("harvested_at")) {
                 throw new BadRequestError("This plant has already been harvested.", { code: "already_harvested" });
+            }
+
+            if (!fwf.canTendGarden(txApp, userId, planted.getString("garden_owner"))) {
+                throw new ForbiddenError("You can only harvest in your own or a friend's garden.");
             }
 
             const plant = txApp.findRecordById("plants", planted.getString("plant"));

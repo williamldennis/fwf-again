@@ -195,6 +195,24 @@ function unlockLevel(plant) {
 // Activity log
 // ---------------------------------------------------------------------------
 
+// Whether userId may plant in or harvest from ownerId's garden: their own, or
+// a friend in either direction (one has the other's phone number in contacts).
+function canTendGarden(app, userId, ownerId) {
+    if (!userId || !ownerId) return false;
+    if (userId === ownerId) return true;
+    const rows = arrayOf(new DynamicModel({ id: "" }));
+    app.db()
+        .newQuery(
+            `SELECT c.id FROM user_contacts c
+               JOIN users u ON u.phone_number = c.contact_phone AND u.phone_number != ''
+              WHERE (c.user = {:a} AND u.id = {:b}) OR (c.user = {:b} AND u.id = {:a})
+              LIMIT 1`
+        )
+        .bind({ a: userId, b: ownerId })
+        .all(rows);
+    return rows.length > 0;
+}
+
 function logActivity(app, fields) {
     const collection = app.findCollectionByNameOrId("garden_activities");
     const activity = new Record(collection);
@@ -567,6 +585,7 @@ module.exports = {
     xpToNextLevel: xpToNextLevel,
     awardXP: awardXP,
     logActivity: logActivity,
+    canTendGarden: canTendGarden,
     refreshUserWeather: refreshUserWeather,
     findUserWeather: findUserWeather,
     storedPayload: storedPayload,
