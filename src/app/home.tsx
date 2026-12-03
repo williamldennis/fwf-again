@@ -63,6 +63,7 @@ import { AchievementService } from "../services/achievementService";
 import { ActivityService, GardenActivity, isFromSomeoneElse, mergeActivities } from "../services/activityService";
 import { WidgetService } from "../services/widgetService";
 import { registerWidgetBackgroundTask } from "../services/backgroundWidgetTask";
+import { stopBackgroundLocation, syncBackgroundLocation } from "../services/backgroundLocation";
 import * as Haptics from "expo-haptics";
 
 const getWeatherGradient = (weatherCondition: string) => {
@@ -381,6 +382,7 @@ export default function Home() {
             if (currentUserId) {
                 await unregisterPushNotificationsAsync(currentUserId);
             }
+            await stopBackgroundLocation();
             await clearAuth();
             router.replace("/login");
         } catch (error: any) {
@@ -511,6 +513,17 @@ export default function Home() {
             subscription?.remove();
         };
     }, []); // Empty deps - only set up once
+
+    // Keep background location in step with the "Always" setting, which the
+    // user can change in Settings at any time.
+    useEffect(() => {
+        if (!currentUserId) return;
+        syncBackgroundLocation();
+        const sub = AppState.addEventListener("change", (state) => {
+            if (state === "active") syncBackgroundLocation();
+        });
+        return () => sub.remove();
+    }, [currentUserId]);
 
     // Award daily XP when currentUserId becomes available (if not already done)
     useEffect(() => {

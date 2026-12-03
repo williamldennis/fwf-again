@@ -59,7 +59,7 @@ export default function LocationPermission() {
                     marginBottom: 32,
                 }}
             >
-                This helps us show your local weather.
+                This shows your local weather. Choose “Always” next if you want your garden to follow your weather when you travel. It&apos;s optional.
             </Text>
             <TouchableOpacity
                 onPress={handleApprove}

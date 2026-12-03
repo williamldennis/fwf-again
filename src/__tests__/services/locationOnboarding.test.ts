@@ -2,6 +2,7 @@ import * as Location from 'expo-location';
 import { pb } from '../../utils/pocketbase';
 import { WeatherService } from '../../services/weatherService';
 import { approveLocation } from '../../services/locationOnboarding';
+import * as bg from '../../services/backgroundLocation';
 
 const loc = Location as any;
 
@@ -19,9 +20,10 @@ describe('approveLocation', () => {
     update = jest.spyOn(pb.collection('users'), 'update').mockResolvedValue({} as any);
   });
 
-  it('asks only for while-using access and seeds weather', async () => {
+  it('seeds weather, then offers "Always" without requiring it', async () => {
+    const offer = jest.spyOn(bg, 'requestBackgroundLocation').mockResolvedValue(false);
     await expect(approveLocation()).resolves.toEqual({ ok: true });
-    expect(loc.requestBackgroundPermissionsAsync).not.toHaveBeenCalled();
+    expect(offer).toHaveBeenCalled();
     expect(WeatherService.updateLocation).toHaveBeenCalledWith(40.7, -74);
     expect(update).toHaveBeenCalledWith('u1', { location_approved: true });
   });
