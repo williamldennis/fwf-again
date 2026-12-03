@@ -147,9 +147,12 @@ jest.mock('./src/services/growthService', () => {
     GrowthService: {
       ...actualGrowthService.GrowthService,
       // Override specific methods that need mocking
-      calculateGrowthStage: jest.fn((plantedPlant, plant, weather) => {
+      getGrowthHours: jest.fn((plantedPlant, plant, weather, at) => {
+        return actualGrowthService.GrowthService.getGrowthHours(plantedPlant, plant, weather, at);
+      }),
+      calculateGrowthStage: jest.fn((plantedPlant, plant, weather, at) => {
         // Use actual implementation for most cases
-        return actualGrowthService.GrowthService.calculateGrowthStage(plantedPlant, plant, weather);
+        return actualGrowthService.GrowthService.calculateGrowthStage(plantedPlant, plant, weather, at);
       }),
       getWeatherBonus: jest.fn((plant, weather) => {
         // Use actual implementation

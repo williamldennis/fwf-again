@@ -1,4 +1,4 @@
-import { pb } from "../utils/pocketbase";
+import { pb, fwfApi } from "../utils/pocketbase";
 
 // Types for XP system
 export interface XPTransaction {
@@ -127,39 +127,15 @@ export class XPService {
         };
       }
 
-      // Get current user XP
-      const user = await pb.collection('users').getOne(userId);
-      const previousLevel = user.current_level || 1;
-      const previousXP = user.total_xp || 0;
-      const newTotalXP = previousXP + amount;
-
-      // Calculate new level
-      const newLevel = this.calculateLevelFromXP(newTotalXP);
-      const xpToNextLevel = this.calculateXPToNextLevel(newLevel);
-
-      // Insert XP transaction
-      await pb.collection('xp_transactions').create({
-        user: userId,
+      // The server records the transaction and bumps total/level atomically,
+      // so awards that land at the same time (planting XP + an achievement)
+      // can't overwrite each other.
+      return await fwfApi<XPAwardResult>('xp', {
         amount,
-        action_type: actionType,
+        actionType,
         description,
-        context_data: context
+        context,
       });
-
-      // Update user profile
-      await pb.collection('users').update(userId, {
-        total_xp: newTotalXP,
-        current_level: newLevel,
-        xp_to_next_level: xpToNextLevel
-      });
-
-      return {
-        success: true,
-        newTotalXP,
-        newLevel,
-        leveledUp: newLevel > previousLevel
-      };
-
     } catch (error) {
       console.error("[XPService] Exception in awardXP:", error);
       return {
@@ -172,14 +148,19 @@ export class XPService {
   /**
    * Get user's XP summary including level and progress
    */
-  static async getUserXP(userId: string): Promise<UserXPSummary | null> {
+  static async getUserXP(userId: string, options: { useCached?: boolean } = {}): Promise<UserXPSummary | null> {
     try {
       if (!userId) {
         console.error("[XPService] No userId provided for getUserXP");
         return null;
       }
 
-      const user = await pb.collection('users').getOne(userId);
+      // On first load the signed-in user's record is already on the device.
+      const cached: any = pb.authStore.model;
+      const user =
+        options.useCached && cached && cached.id === userId
+          ? cached
+          : await pb.collection('users').getOne(userId);
 
       const totalXP = user.total_xp || 0;
       const currentLevel = user.current_level || 1;
@@ -321,31 +302,20 @@ export class XPService {
     try {
       if (!userId) return false;
 
-      // Authenticated, server-side filtered query for this user's daily rewards.
-      const userDailyTransactions = await pb.collection('xp_transactions').getFullList({
-        filter: pb.filter('user = {:userId} && action_type = {:actionType}', {
+      // Any daily reward since local midnight? One row is enough to know.
+      const localMidnight = new Date();
+      localMidnight.setHours(0, 0, 0, 0);
+      const result = await pb.collection('xp_transactions').getList(1, 1, {
+        filter: pb.filter('user = {:userId} && action_type = {:actionType} && created >= {:since}', {
           userId,
           actionType: 'daily_use',
+          since: localMidnight.toISOString().replace('T', ' '),
         }),
+        fields: 'id',
+        skipTotal: true,
       });
 
-      if (userDailyTransactions.length === 0) {
-        return true; // No daily XP transactions ever
-      }
-
-      // Check if any transaction is from today
-      const today = new Date();
-      const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
-      const todayEnd = new Date(today.getFullYear(), today.getMonth(), today.getDate(), 23, 59, 59);
-
-      const hasTodayTransaction = userDailyTransactions.some((item: any) => {
-        const transactionDate = new Date(item.created);
-        return transactionDate >= todayStart && transactionDate <= todayEnd;
-      });
-
-      // Return true if no daily XP transaction found today
-      return !hasTodayTransaction;
-
+      return result.items.length === 0;
     } catch (error) {
       console.error("[XPService] Exception in canReceiveDailyXP:", error);
       return false;
@@ -353,7 +323,8 @@ export class XPService {
   }
 
   /**
-   * Award daily XP to user (if eligible)
+   * Award daily XP to user (if eligible). The server allows one per local
+   * calendar day, so this is safe to call more than once.
    */
   static async awardDailyXP(userId: string): Promise<XPAwardResult> {
     try {
@@ -364,24 +335,20 @@ export class XPService {
         };
       }
 
-      // Check if user already received daily XP today
-      const canReceive = await this.canReceiveDailyXP(userId);
-      if (!canReceive) {
-        return {
-          success: false,
-          error: "Daily XP already awarded today"
-        };
-      }
+      const now = new Date();
+      const localDate = [
+        now.getFullYear(),
+        String(now.getMonth() + 1).padStart(2, '0'),
+        String(now.getDate()).padStart(2, '0'),
+      ].join('-');
 
-      // Award daily XP
-      return await this.awardXP(
-        userId,
-        5, // Daily XP amount
-        'daily_use',
-        'Daily app usage reward',
-        { date: new Date().toISOString().split('T')[0] }
-      );
-
+      return await fwfApi<XPAwardResult>('xp', {
+        amount: 5, // Daily XP amount
+        actionType: 'daily_use',
+        description: 'Daily app usage reward',
+        context: { date: localDate },
+        localDate,
+      });
     } catch (error) {
       console.error("[XPService] Exception in awardDailyXP:", error);
       return {

@@ -203,6 +203,54 @@ export class AchievementService {
     }
   };
 
+  // ---------------------------------------------------------------------------
+  // Data access
+  //
+  // An achievement check evaluates several achievements back to back, and each
+  // needs the same rows. Share one request per user for a few seconds instead
+  // of refetching for every achievement.
+  // ---------------------------------------------------------------------------
+  private static rowCache = new Map<string, { at: number; promise: Promise<any[]> }>();
+  private static ROW_CACHE_MS = 5000;
+
+  private static cachedRows(key: string, load: () => Promise<any[]>): Promise<any[]> {
+    const hit = this.rowCache.get(key);
+    if (hit && Date.now() - hit.at < this.ROW_CACHE_MS) return hit.promise;
+    const promise = load().catch((err) => {
+      this.rowCache.delete(key);
+      throw err;
+    });
+    this.rowCache.set(key, { at: Date.now(), promise });
+    return promise;
+  }
+
+  static clearCache(userId?: string) {
+    if (!userId) {
+      this.rowCache.clear();
+      return;
+    }
+    this.rowCache.delete(`tx:${userId}`);
+    this.rowCache.delete(`ach:${userId}`);
+  }
+
+  private static getUserTransactions(userId: string): Promise<any[]> {
+    return this.cachedRows(`tx:${userId}`, () =>
+      pb.collection('xp_transactions').getFullList({
+        filter: pb.filter('user = {:userId}', { userId }),
+        sort: '-created',
+        fields: 'id,user,action_type,context_data,created',
+      })
+    );
+  }
+
+  private static getUserAchievementRows(userId: string): Promise<any[]> {
+    return this.cachedRows(`ach:${userId}`, () =>
+      pb.collection('user_achievements').getFullList({
+        filter: pb.filter('user = {:userId}', { userId }),
+      })
+    );
+  }
+
   /**
    * Check and award achievements for a specific action
    */
@@ -221,6 +269,9 @@ export class AchievementService {
         progress: [],
         xpAwarded: 0
       };
+
+      // Start from fresh data: an XP award usually just happened.
+      this.clearCache(userId);
 
       // Get user's current achievements
       const userAchievements = await this.getUserAchievements(userId);
@@ -287,22 +338,8 @@ export class AchievementService {
         return [];
       }
 
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/user_achievements/records?perPage=100';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] getUserAchievements fetch failed:", response.status, errorText);
-        return [];
-      }
-
-      const data = await response.json();
-      const allAchievements = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allAchievements: any[] = await this.getUserAchievementRows(userId);
 
       // Filter for this user
       const result = allAchievements.filter((item: any) => item.user === userId);
@@ -347,22 +384,8 @@ export class AchievementService {
         return false;
       }
 
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/user_achievements/records?perPage=100';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] fetch failed:", response.status, errorText);
-        return false;
-      }
-
-      const data = await response.json();
-      const allAchievements = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allAchievements: any[] = await this.getUserAchievementRows(userId);
       const existing = allAchievements.filter(
         (item: any) => item.user === userId && item.achievement_id === achievementId
       );
@@ -391,22 +414,8 @@ export class AchievementService {
         return false;
       }
 
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/user_achievements/records?perPage=100';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] fetch failed:", response.status, errorText);
-        return false;
-      }
-
-      const data = await response.json();
-      const allAchievements = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allAchievements: any[] = await this.getUserAchievementRows(userId);
       const result = allAchievements.filter(
         (item: any) => item.user === userId && item.achievement_id === achievementId
       );
@@ -444,6 +453,7 @@ export class AchievementService {
         unlocked_at: new Date().toISOString(),
         progress_data: { progress: progress.currentProgress }
       });
+      this.clearCache(userId);
 
       return true;
 
@@ -540,22 +550,8 @@ export class AchievementService {
     context: Record<string, any>
   ): Promise<number> {
     try {
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/xp_transactions/records?perPage=200';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] getActionCount fetch failed:", response.status, errorText);
-        return 0;
-      }
-
-      const data = await response.json();
-      const allTransactions = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allTransactions: any[] = await this.getUserTransactions(userId);
 
       // Filter for this user and action type
       const userTransactions = allTransactions.filter(
@@ -604,22 +600,8 @@ export class AchievementService {
     actionType: string
   ): Promise<number> {
     try {
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/xp_transactions/records?perPage=200';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] getUniquePlantCount fetch failed:", response.status, errorText);
-        return 0;
-      }
-
-      const data = await response.json();
-      const allTransactions = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allTransactions: any[] = await this.getUserTransactions(userId);
 
       // Filter for this user and action type
       const result = allTransactions.filter(
@@ -653,22 +635,8 @@ export class AchievementService {
     context: Record<string, any>
   ): Promise<number> {
     try {
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/xp_transactions/records?perPage=200';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] fetch failed:", response.status, errorText);
-        return 0;
-      }
-
-      const data = await response.json();
-      const allItems = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allItems: any[] = await this.getUserTransactions(userId);
 
       // Filter for this user's plant_seed and social_planting actions
       const allTransactions = allItems.filter(
@@ -717,22 +685,8 @@ export class AchievementService {
         return await this.getUniqueFriendGardenCount(userId, actionType, context);
       }
 
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/xp_transactions/records?perPage=200';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] fetch failed:", response.status, errorText);
-        return 0;
-      }
-
-      const data = await response.json();
-      const allTransactions = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allTransactions: any[] = await this.getUserTransactions(userId);
 
       // Filter for this user and action type
       const result = allTransactions.filter(
@@ -755,22 +709,8 @@ export class AchievementService {
     actionType: string
   ): Promise<number> {
     try {
-      // Use native fetch with hardcoded URL to bypass PocketBase SDK issues
-      const url = 'https://fwf-pocketbase-production.up.railway.app/api/collections/xp_transactions/records?perPage=200';
-      const headers: Record<string, string> = {};
-      if (pb.authStore.token) {
-        headers['Authorization'] = `Bearer ${pb.authStore.token}`;
-      }
-      const response = await fetch(url, { headers });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        console.error("[AchievementService] fetch failed:", response.status, errorText);
-        return 0;
-      }
-
-      const data = await response.json();
-      const allTransactions = data.items || [];
+      // Only this user's records, filtered on the server.
+      const allTransactions: any[] = await this.getUserTransactions(userId);
 
       // Filter for this user and action type
       const result = allTransactions.filter(

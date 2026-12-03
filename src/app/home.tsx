@@ -146,6 +146,8 @@ export default function Home() {
     const {
         plantedPlants,
         updateSingleGarden,
+        upsertPlant,
+        removePlant,
         updateAllGardens,
         updateGrowth,
     } = useGardenData(currentUserId, friends);
@@ -234,21 +236,21 @@ export default function Home() {
     } = useXP(currentUserId);
 
     // Daily XP award function
+    const dailyXPCheckRef = useRef<string | null>(null);
     const awardDailyXP = async () => {
         if (!currentUserId) {
             console.log("[XP] ❌ No currentUserId available for daily XP");
             return;
         }
 
-        console.log("[XP] 🌅 Starting daily XP check for user:", currentUserId);
+        // Launch, the user id arriving and returning to the foreground can all
+        // ask at once; check at most once per local day per session.
+        const today = DateTime.now().toISODate();
+        if (dailyXPCheckRef.current === `${currentUserId}:${today}`) return;
+        dailyXPCheckRef.current = `${currentUserId}:${today}`;
 
         try {
-            console.log("[XP] 🌅 Checking daily XP eligibility...");
-
-            // For new users, ensure they get their first daily XP
-            const canReceive = await XPService.canReceiveDailyXP(currentUserId);
-            console.log("[XP] 📊 Can receive daily XP:", canReceive);
-
+            // The server only awards this once per local day.
             const result = await XPService.awardDailyXP(currentUserId);
 
             console.log("[XP] 📊 Daily XP result:", result);
@@ -315,6 +317,7 @@ export default function Home() {
             }
         } catch (error) {
             console.error("[XP] ❌ Error awarding daily XP:", error);
+            dailyXPCheckRef.current = null; // allow a retry later
         }
     };
 
@@ -1051,17 +1054,15 @@ export default function Home() {
                     `[Friends] ✅ Complete weather data cached for ${friend.contact_name} using cached data`
                 );
             } else {
-                let weatherData: WeatherData | null = null;
-                const cachedDataResponse = await WeatherService.getCachedWeatherData(friend.latitude, friend.longitude, WeatherDataType.Partial);
-                if (cachedDataResponse.success && cachedDataResponse.data && cachedDataResponse.data.partialData) {
-                    weatherData = cachedDataResponse.data.partialData;
-                } else {
-                    weatherData = await WeatherService.fetchWeatherData(
-                        friend.latitude,
-                        friend.longitude
-                    );
-                    await WeatherService.saveWeatherData(friend.latitude, friend.longitude, weatherData, WeatherDataType.Partial);
-                }
+                // Nothing fresh in the shared cache: one OneCall request. The
+                // friend's city is already known from the friends list.
+                const knownCity =
+                    friend.city_name && friend.city_name !== "Unknown" ? friend.city_name : undefined;
+                const weatherData: WeatherData = await WeatherService.fetchWeatherData(
+                    friend.latitude,
+                    friend.longitude,
+                    knownCity
+                );
                 // Use hourly forecast for graph (saves ~25 API calls per friend)
                 const hourlyData = weatherData.hourly || [];
                 setFriendForecasts((prev) => ({
@@ -1073,14 +1074,7 @@ export default function Home() {
                         hourlyForGraph: hourlyData.slice(0, 25),
                     },
                 }));
-                let cityNameResult;
-                const cachedCityResponse = await WeatherService.getCachedCityFromCoords(friend.latitude, friend.longitude);
-                if (cachedCityResponse.success && cachedCityResponse.city) {
-                    cityNameResult = cachedCityResponse.city;
-                } else {
-                    cityNameResult = await WeatherService.getCityFromCoords(friend.latitude, friend.longitude);
-                    await WeatherService.saveCityCoords(friend.latitude, friend.longitude, cityNameResult);
-                }
+                const cityNameResult = weatherData.current?.name || knownCity || "Unknown";
                 let localHour = 12;
                 try {
                     const timezone = tzlookup(friend.latitude, friend.longitude);
@@ -1168,8 +1162,8 @@ export default function Home() {
             console.log("[App] 🚀 Starting app initialization...");
             hasInitialized.current = true;
 
-            // Initial growth update on app load
-            updateGrowth();
+            // Gardens load on their own (useGardenData); growth itself is
+            // credited on the server.
 
             // Award daily XP on app launch
             console.log(
@@ -1183,12 +1177,14 @@ export default function Home() {
                 console.log("[App] ⏳ No currentUserId yet, skipping daily XP");
             }
 
-            // Set up periodic growth updates (every 5 minutes) - only once
-            console.log("[App] ⏰ Setting up periodic growth updates...");
+            // Every 5 minutes while the app is open: one request to pick up
+            // friends' planting/harvesting and redraw growth against the
+            // current weather.
             growthIntervalRef.current = setInterval(
                 () => {
-                    console.log("[App] 🔄 Running periodic growth update...");
-                    updateGrowth();
+                    if (AppState.currentState === "active") {
+                        updateGrowthRef.current();
+                    }
                 },
                 5 * 60 * 1000
             ); // 5 minutes
@@ -1234,7 +1230,7 @@ export default function Home() {
             console.log(`[App] 🔄 App state changed to: ${nextAppState}`);
             if (nextAppState === "active" && currentUserIdRef.current) {
                 console.log("[App] 📱 App came to foreground");
-                updateGrowthRef.current();
+                // Gardens refresh themselves on foreground (useGardenData).
                 awardDailyXPRef.current();
             }
         };
@@ -1447,172 +1443,70 @@ export default function Home() {
         setSelectedFriendId(null);
         setSelectedSlot(null);
 
-        try {
-            // Get current user
-            const user = pb.authStore.model;
-            if (!user) {
-                console.error("[Plant] No authenticated user found");
-                return;
-            }
+        const user = pb.authStore.model;
+        if (!user) return;
 
-            // Find the selected plant to get its cost
-            const selectedPlant = availablePlants.find((p) => p.id === plantId);
-            if (!selectedPlant) {
-                console.error("[Plant] Selected plant not found");
-                Alert.alert("Error", "Selected plant not found");
-                return;
-            }
+        const selectedPlant = availablePlants.find((p) => p.id === plantId);
+        if (!selectedPlant) {
+            Alert.alert("Error", "Selected plant not found");
+            return;
+        }
 
-            // Check if user has enough points
-            const plantingCost = selectedPlant.planting_cost || 0;
-            const currentPoints = userProfile?.points || 0;
-
-            if (currentPoints < plantingCost) {
-                Alert.alert(
-                    "Insufficient Points",
-                    `You need ${plantingCost} points to plant ${selectedPlant.name}. You have ${currentPoints} points.`
-                );
-                return;
-            }
-
-            // Check if slot is already occupied
-            const slotPlants = await pb.collection("planted_plants").getFullList({
-                filter: `garden_owner = "${friendId}" && slot = ${slotIdx} && harvested_at = null`,
-            });
-            if (slotPlants && slotPlants.length > 0) {
-                Alert.alert("Slot Occupied", "This pot is already occupied");
-                return;
-            }
-
-            // Plant the seed
-            console.log(
-                `[Plant] Planting new plant in garden ${friendId} slot ${slotIdx} (plantId: ${plantId})`
+        // Quick local check for a friendly message; the server enforces it.
+        const plantingCost = selectedPlant.planting_cost || 0;
+        const currentPoints = userProfile?.points || 0;
+        if (currentPoints < plantingCost) {
+            Alert.alert(
+                "Insufficient Points",
+                `You need ${plantingCost} points to plant ${selectedPlant.name}. You have ${currentPoints} points.`
             );
-            const newPlant = await GardenService.plantSeed({
-                friendId: selectedFriendId,
-                slotIdx: selectedSlot,
+            return;
+        }
+
+        try {
+            // One request: checks the pot, charges points, logs the activity.
+            const { plantedPlant, points } = await GardenService.plantSeed({
+                friendId,
+                slotIdx,
                 plantId,
-                userId: user.id,
                 availablePlants,
             });
 
-            if (newPlant) {
-                // Deduct planting cost from user points
-                const newPoints = currentPoints - plantingCost;
-                console.log(
-                    `[Plant] Deducting ${plantingCost} points for planting ${selectedPlant.name}. New balance: ${newPoints}`
-                );
+            // Show the new plant and balance right away, no refetch needed.
+            upsertPlant(friendId, plantedPlant);
+            updatePoints(points).catch(() => {});
 
-                try {
-                    await pb.collection("users").update(user.id, { points: newPoints });
-                    console.log("[Plant] Points updated successfully");
-                    // Refresh user profile to update points display
-                    try {
-                        await updatePoints();
-                    } catch (error) {
-                        console.warn(
-                            "[Plant] Could not refresh profile:",
-                            error
-                        );
-                    }
-                } catch (pointsError) {
-                    console.error(
-                        "[Plant] Error updating points:",
-                        pointsError
-                    );
-                    // Don't fail the planting if points update fails
-                }
+            // The garden owner's weather drives how fast it grows.
+            const friendWeatherCondition =
+                friendId === currentUserId
+                    ? weather?.weather?.[0]?.main || "clear"
+                    : friends.find((f) => f.id === friendId)?.weather_condition || "clear";
 
-                // Update growth after planting to ensure new plants start correctly
-                await updateGrowth();
-                // Only update the specific garden that was planted in
-                await updateSingleGarden(friendId);
+            analytics.track("plant_planted", {
+                plant_type: selectedPlant.name,
+                plant_id: plantId,
+                planting_cost: plantingCost,
+                garden_owner: friendId === user.id ? "self" : "friend",
+                weather_condition: friendWeatherCondition,
+            });
 
-                // Get the friend's weather condition for XP calculation
-                let friendWeatherCondition = "clear"; // Default fallback
-                try {
-                    if (friendId === currentUserId) {
-                        // Planting in own garden - use user's weather
-                        friendWeatherCondition =
-                            weather?.weather?.[0]?.main || "clear";
-                    } else {
-                        // Planting in friend's garden - get friend's weather
-                        const friendProfile = await pb.collection("users").getOne(friendId);
-                        friendWeatherCondition =
-                            friendProfile?.weather_condition || "clear";
-                    }
-                } catch (error) {
-                    console.warn(
-                        "[XP] Could not get friend weather, using default:",
-                        error
-                    );
-                }
-
-                // Log activity for planting (non-blocking)
-                // Note: Use selectedPlant.name which has the correct plant name
-                try {
-                    console.log("[Plant] 🌱 Logging planting activity:", {
-                        gardenOwnerId: friendId,
-                        actorId: user.id,
-                        plantId,
-                        plantName: selectedPlant.name,
-                    });
-
-                    // Get the actor's name from the database
-                    const actorProfile = await pb.collection("users").getOne(user.id);
-                    const actorName = actorProfile?.full_name || "Unknown";
-
-                    const activityResult = await ActivityService.logActivity(
-                        friendId, // garden owner
-                        user.id, // actor (planter)
-                        "planted",
-                        plantId,
-                        selectedPlant.name,  // Use selectedPlant.name instead of newPlant.plant?.name
-                        actorName,
-                        newPlant.id // planted_plant_id
-                    );
-
-                    console.log(
-                        "[Plant] ✅ Activity logging result:",
-                        activityResult
-                    );
-
-                    // Track plant selection in analytics
-                    analytics.track("plant_planted", {
-                        plant_type: selectedPlant.name,
-                        plant_id: plantId,
-                        planting_cost: plantingCost,
-                        garden_owner: friendId === user.id ? "self" : "friend",
-                        weather_condition: friendWeatherCondition,
-                    });
-                } catch (error) {
-                    console.error(
-                        "[Activity] Error logging planting activity:",
-                        error
-                    );
-                    // Don't fail planting if activity logging fails
-                }
-
-                // Award XP for planting (non-blocking)
-                awardPlantingXP(
-                    plantId,
-                    selectedPlant.name,  // Use selectedPlant.name instead of newPlant.plant?.name
-                    friendWeatherCondition,
-                    friendId
-                ).catch((error) => {
-                    console.error(
-                        "[XP] Error in planting XP (non-blocking):",
-                        error
-                    );
-                });
-            }
+            // Award XP for planting (non-blocking)
+            awardPlantingXP(
+                plantId,
+                selectedPlant.name,
+                friendWeatherCondition,
+                friendId
+            ).catch((error) => {
+                console.error("[XP] Error in planting XP (non-blocking):", error);
+            });
         } catch (error: any) {
-            if (error.message === "Slot Occupied") {
+            const message = error?.message || "Failed to plant seed";
+            if (message.toLowerCase().includes("occupied")) {
                 Alert.alert("Slot Occupied", "This pot is already occupied");
+                updateSingleGarden(friendId);
             } else {
-                Alert.alert("Error", error.message || "Failed to plant seed");
+                Alert.alert("Couldn't plant", message);
             }
-            return;
         }
     };
 
@@ -1623,20 +1517,30 @@ export default function Home() {
     ) => {
         // Store pot position for sparkle animation
         if (potPosition) {
-            console.log("[Home] 📍 Storing pot position for sparkle:", potPosition);
             setLastTappedPotPosition(potPosition);
         }
 
+        // Resolve the planter's name from people already on screen; only ask
+        // the server for someone we don't know (e.g. a friend-of-a-friend).
         let planterName = "Unknown";
-        if (plant.planter_id || plant.planter) {
-            try {
-                const planterId = plant.planter_id || plant.planter;
-                const profile = await pb.collection("users").getOne(planterId);
-                if (profile && profile.full_name) {
-                    planterName = profile.full_name;
+        const planterId = plant.planter_id || plant.planter;
+        if (planterId) {
+            const known =
+                planterId === currentUserId
+                    ? (pb.authStore.model as any)?.full_name
+                    : friends.find((f: any) => f.id === planterId)?.full_name ||
+                      friends.find((f: any) => f.id === planterId)?.contact_name;
+            if (known) {
+                planterName = known;
+            } else {
+                try {
+                    const profile = await pb
+                        .collection("users")
+                        .getOne(planterId, { fields: "id,full_name" });
+                    planterName = profile?.full_name || planterName;
+                } catch (error) {
+                    console.error("Error fetching planter name:", error);
                 }
-            } catch (error) {
-                console.error("[Plant Details] Error fetching planter profile:", error);
             }
         }
         setSelectedPlanterName(planterName);
@@ -1684,32 +1588,22 @@ export default function Home() {
         setLastTappedPotPosition(null);
 
         // Update user points after harvest
+        // The server returned the new balance; take the plant off screen locally.
         if (currentUserId) {
-            try {
-                await updatePoints();
-                console.log("✅ Points updated successfully after harvest");
-            } catch (error) {
+            updatePoints(harvestInfo.points).catch((error) => {
                 console.error("❌ Error updating points after harvest:", error);
-            }
+            });
         }
-
-        // Explicitly refresh all gardens to ensure UI updates
-        try {
-            await updateAllGardens();
-            console.log("✅ Gardens refreshed successfully after harvest");
-        } catch (error) {
-            console.error("❌ Error refreshing gardens after harvest:", error);
+        if (harvestInfo.gardenOwnerId && harvestInfo.plantedPlantId) {
+            removePlant(harvestInfo.gardenOwnerId, harvestInfo.plantedPlantId);
+        } else {
+            updateAllGardens().catch(() => {});
         }
     };
 
     const handleRefreshGrowth = async () => {
         console.log("Manual growth refresh triggered");
-        await GardenService.updatePlantGrowth();
-
-        // Refresh all data
-        await refreshPlants();
-        await updateAllGardens();
-        await updateGrowth();
+        await Promise.all([refreshPlants(), updateAllGardens()]);
 
         Alert.alert("Growth Updated", "Plant growth has been refreshed!");
     };

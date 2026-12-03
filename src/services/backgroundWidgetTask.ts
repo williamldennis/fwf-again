@@ -27,8 +27,7 @@ const WIDGET_UPDATE_TASK = "widget-update-task";
 
 // Only define the task if native modules are available
 if (nativeModulesAvailable && TaskManager && BackgroundFetch) {
-    const { pb } = require("../utils/pocketbase");
-    const { WeatherService, WeatherDataType } = require("./weatherService");
+    const { pb, initAuth } = require("../utils/pocketbase");
     const { WidgetService } = require("./widgetService");
 
     TaskManager.defineTask(WIDGET_UPDATE_TASK, async () => {
@@ -40,63 +39,38 @@ if (nativeModulesAvailable && TaskManager && BackgroundFetch) {
                 return BackgroundFetch!.BackgroundFetchResult.NoData;
             }
 
+            // A background launch may not have restored the session yet.
+            await initAuth();
+
             // Check if user is authenticated
             if (!pb.authStore.isValid || !pb.authStore.model?.id) {
-                console.log("[BackgroundTask] No authenticated user, skipping");
+                console.log("[BackgroundTask] User not authenticated, skipping");
                 return BackgroundFetch!.BackgroundFetchResult.NoData;
             }
 
             const userId = pb.authStore.model.id;
 
-            // Get user profile for location
-            const userProfile = await pb.collection("users").getOne(userId);
-            if (!userProfile?.latitude || !userProfile?.longitude) {
-                console.log("[BackgroundTask] No user location, skipping");
-                return BackgroundFetch!.BackgroundFetchResult.NoData;
-            }
+            // The user's record carries their current weather (kept fresh by
+            // the app and by the server's weather cron) and city, so the widget
+            // needs no weather API call. Two small requests, in parallel.
+            const [userProfile, plants] = await Promise.all([
+                pb.collection("users").getOne(userId, {
+                    fields: "id,weather_condition,weather_temp,city_name",
+                }),
+                pb.collection("planted_plants").getFullList({
+                    filter: pb.filter("garden_owner = {:userId} && harvested_at = null", { userId }),
+                    expand: "plant",
+                }),
+            ]);
 
-            // Fetch weather data (uses cache if fresh)
-            let weatherData;
-            const cachedResponse = await WeatherService.getCachedWeatherData(
-                userProfile.latitude,
-                userProfile.longitude,
-                WeatherDataType.Partial
-            );
-
-            if (cachedResponse.success && cachedResponse.data?.partialData) {
-                weatherData = cachedResponse.data.partialData;
-            } else {
-                weatherData = await WeatherService.fetchWeatherData(
-                    userProfile.latitude,
-                    userProfile.longitude
-                );
-            }
-
-            // Get user's plants
-            const plants = await pb.collection("user_plants").getFullList({
-                filter: `garden_owner = "${userId}"`,
-                expand: "plant",
-            });
-
-            // Get weather condition
-            const weatherCondition = weatherData.current?.weather?.[0]?.main || "Unknown";
-
-            // Get city name
-            let cityName = "Your Location";
-            const cityResponse = await WeatherService.getCachedCityFromCoords(
-                userProfile.latitude,
-                userProfile.longitude
-            );
-            if (cityResponse.success && cityResponse.city) {
-                cityName = cityResponse.city;
-            }
+            const weatherCondition = userProfile?.weather_condition || "Unknown";
 
             // Update widget with timeline
             await WidgetService.updateWidgetWithGrowthTimeline(
                 {
-                    temperature: weatherData.current?.temp || 72,
+                    temperature: userProfile?.weather_temp || 72,
                     condition: weatherCondition,
-                    cityName,
+                    cityName: userProfile?.city_name || "Your Location",
                 },
                 plants,
                 weatherCondition

@@ -100,7 +100,7 @@ export const CardStack: React.FC<CardStackProps> = ({
                             },
                         };
                         return TimeCalculationService.getTimeToMaturity(
-                            plant.planted_at,
+                            plant,
                             plantObject,
                             friendWeather
                         );

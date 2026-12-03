@@ -84,15 +84,14 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
 
         setLoadingStats(true);
         try {
-            // Get all plant types
-            const plants = await pb.collection("plants").getFullList({
-                sort: "name",
-            });
-
-            // Get user's planting/harvesting counts from garden_activities
-            const activities = await pb.collection("garden_activities").getFullList({
-                filter: `actor = "${userId}"`,
-            });
+            // Plant types and this user's planting/harvesting history, in parallel
+            const [plants, activities] = await Promise.all([
+                pb.collection("plants").getFullList({ sort: "name" }),
+                pb.collection("garden_activities").getFullList({
+                    filter: pb.filter("actor = {:userId}", { userId }),
+                    fields: "id,plant,activity_type",
+                }),
+            ]);
 
             // Aggregate counts per plant
             const statsMap = new Map<string, { planted: number; harvested: number }>();

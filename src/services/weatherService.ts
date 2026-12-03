@@ -195,12 +195,15 @@ export enum WeatherDataType {
 
 export class WeatherService {
     static getCacheKey(latitude: number, longitude: number): string {
-        return `${latitude.toFixed(4)},${longitude.toFixed(4)}`;
+        // ~1km grid. Finer keys (4 decimals = ~11m) meant GPS jitter between
+        // launches missed the cache almost every time, and weather doesn't
+        // change across a few blocks.
+        return `${latitude.toFixed(2)},${longitude.toFixed(2)}`;
     }
     /**
      * Fetch weather data for a given location using the OpenWeather OneCall API 3.0
      */
-    static async fetchWeatherData(latitude: number, longitude: number): Promise<WeatherData> {
+    static async fetchWeatherData(latitude: number, longitude: number, knownCityName?: string): Promise<WeatherData> {
         try {
             console.log("[Weather] Fetching weather data with OneCall API 3.0...");
 
@@ -221,8 +224,10 @@ export class WeatherService {
 
             // Get city name from coordinates
             console.log("[Weather] Fetching city name...");
-            let cityName;
-            const cachedCityResponse = await this.getCachedCityFromCoords(latitude, longitude);
+            let cityName = knownCityName;
+            const cachedCityResponse = cityName
+                ? { success: true, city: cityName }
+                : await this.getCachedCityFromCoords(latitude, longitude);
             if (cachedCityResponse.success && cachedCityResponse.city) {
                 cityName = cachedCityResponse.city;
                 console.log(`[Weather] Using cached city name: ${cityName}`);
@@ -343,7 +348,7 @@ export class WeatherService {
             const cacheKey = this.getCacheKey(latitude, longitude);
             try {
                 const cached = await pb.collection('weather_data').getFirstListItem(
-                    `coordinates = "${cacheKey}" && type = "${WeatherDataType.Graph}"`
+                    pb.filter('coordinates = {:key} && type = {:type}', { key: cacheKey, type: WeatherDataType.Graph })
                 );
                 const isFresh = cached && (Date.now() - new Date(cached.updated).getTime() <= WEATHER_CACHE_DURATION);
                 if (isFresh && cached.data?.hourly) {
@@ -450,7 +455,7 @@ export class WeatherService {
             try {
                 const cacheKey = this.getCacheKey(latitude, longitude);
                 const existingRecord = await pb.collection('weather_data').getFirstListItem(
-                    `coordinates = "${cacheKey}" && type = "${WeatherDataType.Graph}"`
+                    pb.filter('coordinates = {:key} && type = {:type}', { key: cacheKey, type: WeatherDataType.Graph })
                 ).catch(() => null);
 
                 if (existingRecord) {
@@ -655,6 +660,11 @@ export class WeatherService {
                 weather_updated_at: new Date().toISOString(),
             };
 
+            // Lets friends' lists show this user's city without a lookup.
+            if (weatherData.current?.name) {
+                updateData.city_name = weatherData.current.name;
+            }
+
             // Add location coordinates if provided
             if (location) {
                 updateData.latitude = location.latitude;
@@ -680,7 +690,7 @@ export class WeatherService {
             if (type === WeatherDataType.Complete) {
                 try {
                     const data = await pb.collection('weather_data').getFirstListItem(
-                        `coordinates = "${key}" && type = "${type}"`
+                        pb.filter('coordinates = {:key} && type = {:type}', { key, type })
                     );
 
                     const freshData = data && (Date.now() - new Date(data.updated).getTime() <= WEATHER_CACHE_DURATION);
@@ -706,7 +716,7 @@ export class WeatherService {
                 // Partial data type
                 try {
                     const data = await pb.collection('weather_data').getFirstListItem(
-                        `coordinates = "${key}" && type = "${type}"`
+                        pb.filter('coordinates = {:key} && type = {:type}', { key, type })
                     );
 
                     const freshData = data && (Date.now() - new Date(data.updated).getTime() <= WEATHER_CACHE_DURATION);
@@ -728,7 +738,7 @@ export class WeatherService {
                 console.log("[Weather] Using complete cached data as fallback for partial data");
                 try {
                     const data = await pb.collection('weather_data').getFirstListItem(
-                        `coordinates = "${key}" && type = "${WeatherDataType.Complete}"`
+                        pb.filter('coordinates = {:key} && type = {:type}', { key, type: WeatherDataType.Complete })
                     );
 
                     const freshData = data && (Date.now() - new Date(data.updated).getTime() <= WEATHER_CACHE_DURATION);
@@ -776,7 +786,7 @@ export class WeatherService {
 
             try {
                 const data = await pb.collection('weather_data').getFirstListItem(
-                    `coordinates = "${key}" && type = "${type}"`
+                    pb.filter('coordinates = {:key} && type = {:type}', { key, type })
                 );
 
                 console.log("[Weather] Cached weather data fetched from DB");
@@ -830,7 +840,7 @@ export class WeatherService {
             // Try to find existing record
             try {
                 const existing = await pb.collection('weather_data').getFirstListItem(
-                    `coordinates = "${key}" && type = "${type}"`
+                    pb.filter('coordinates = {:key} && type = {:type}', { key, type })
                 );
 
                 // Update existing record
@@ -866,7 +876,7 @@ export class WeatherService {
 
             try {
                 const data = await pb.collection('city_coordinates').getFirstListItem(
-                    `coordinates = "${key}"`
+                    pb.filter('coordinates = {:key}', { key })
                 );
 
                 console.log("[Weather] Cached city fetched from DB");
@@ -895,7 +905,7 @@ export class WeatherService {
             console.log("[Weather] Getting cached coords from city from DB...");
 
             const data = await pb.collection('city_coordinates').getFullList({
-                filter: `city = "${city}"`,
+                filter: pb.filter('city = {:city}', { city }),
             });
 
             if (!data || data.length === 0) {
@@ -934,7 +944,7 @@ export class WeatherService {
             // Try to find existing record
             try {
                 const existing = await pb.collection('city_coordinates').getFirstListItem(
-                    `coordinates = "${key}"`
+                    pb.filter('coordinates = {:key}', { key })
                 );
 
                 // Update existing record

@@ -4,6 +4,7 @@
  */
 
 import { Platform } from "react-native";
+import { TimeCalculationService } from "./timeCalculationService";
 import { GrowthService } from "./growthService";
 
 // Types for widget data
@@ -152,9 +153,9 @@ export const calculatePlantGrowth = (
     // Calculate minutes until ready (rough estimate)
     let minutesUntilReady: number | undefined;
     if (!isReady && plantObject.growth_time_hours) {
-        const remainingPercent = 100 - growthPercent;
-        const totalMinutes = plantObject.growth_time_hours * 60;
-        minutesUntilReady = Math.round((remainingPercent / 100) * totalMinutes);
+        minutesUntilReady = Math.round(
+            TimeCalculationService.getTimeToMaturity(plant, plantObject, weatherCondition) * 60
+        );
     }
 
     return {
@@ -248,24 +249,24 @@ export const generateGrowthTimeline = (
             // Note: plant.plant is just the ID string, not the full object
             const expandedPlant = plant.expand?.plant;
             const plantName = expandedPlant?.name || plant.plant_name || "Unknown";
-            const growthTimeHours = expandedPlant?.growth_time_hours || 24;
+            const plantObject = expandedPlant || {
+                id: plant.plant || plant.plant_id,
+                name: plantName,
+                growth_time_hours: 24,
+                weather_bonus: { sunny: 1, cloudy: 1, rainy: 1 },
+            };
 
-            // Calculate how much time has passed since planting
-            const plantedAt = new Date(plant.planted_at || plant.created);
-            const elapsedMs = futureDate.getTime() - plantedAt.getTime();
-            const elapsedHours = elapsedMs / (1000 * 60 * 60);
-
-            // Simple growth calculation (without weather bonus for simplicity)
-            const rawProgress = (elapsedHours / growthTimeHours) * 100;
-            const growthPercent = Math.min(100, Math.round(rawProgress));
-            const isReady = growthPercent >= 100;
-
-            // Determine stage (1-5 based on progress)
-            let stage = 1;
-            if (growthPercent >= 100) stage = 5;
-            else if (growthPercent >= 75) stage = 4;
-            else if (growthPercent >= 50) stage = 3;
-            else if (growthPercent >= 25) stage = 2;
+            // Same weather-driven model the app uses, projected forward assuming
+            // the current weather holds.
+            const projected = GrowthService.calculateGrowthStage(
+                plant,
+                plantObject,
+                weatherCondition,
+                futureDate
+            );
+            const growthPercent = projected.progress;
+            const stage = projected.stage;
+            const isReady = stage >= 5;
 
             return {
                 id: plant.id,

@@ -15,7 +15,7 @@ export interface UseUserProfileResult {
   // Separate loading states for better UX
   weatherLoading: boolean;
   profileLoading: boolean;
-  updatePoints: () => Promise<number>;
+  updatePoints: (knownPoints?: number) => Promise<number>;
   updateProfile: (updates: Partial<UserProfile>) => Promise<void>;
   refreshProfile: () => Promise<void>;
   loading: boolean;
@@ -35,27 +35,30 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
     setWeatherLoading(true);
 
     try {
-      // Always get fresh current location
-      console.log("[Profile] Getting fresh current location for weather...");
       const { status } = await Location.getForegroundPermissionsAsync();
-      if (status === "granted") {
-        const location = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-          timeInterval: 10000,
-        });
-
-        const latitude = location.coords.latitude;
-        const longitude = location.coords.longitude;
-
-        console.log(`[Profile] Got fresh current location: ${latitude}, ${longitude}`);
-
-        setWeatherLoading(false);
-        return { latitude, longitude };
-      } else {
+      if (status !== "granted") {
         console.log("[Profile] Location permission not granted");
         setWeatherLoading(false);
         return { latitude: null, longitude: null };
       }
+
+      // A recent last-known position is instant; a fresh GPS fix can take
+      // several seconds. Weather only needs ~1km accuracy.
+      const lastKnown = await Location.getLastKnownPositionAsync({
+        maxAge: 15 * 60 * 1000,
+        requiredAccuracy: 3000,
+      }).catch(() => null);
+      const location =
+        lastKnown ??
+        (await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        }));
+
+      setWeatherLoading(false);
+      return {
+        latitude: location.coords.latitude,
+        longitude: location.coords.longitude,
+      };
     } catch (err) {
       console.warn("[Profile] Location fetch error:", err);
       setWeatherLoading(false);
@@ -69,8 +72,12 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
     setProfileLoading(true);
 
     try {
-      // Get complete profile data
-      const profileData = await pb.collection("users").getOne(userId);
+      // The signed-in user's record is already on the device (restored at
+      // startup and kept fresh by the background auth refresh), so only hit
+      // the network if it's missing.
+      const cached = pb.authStore.model;
+      const profileData =
+        cached && cached.id === userId ? cached : await pb.collection("users").getOne(userId);
 
       console.log(`[Profile] Full profile loaded: points=${profileData?.points || 0}`);
 
@@ -98,9 +105,15 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
   }, []);
 
   // Update user points (used after harvesting)
-  const updatePoints = useCallback(async (): Promise<number> => {
+  const updatePoints = useCallback(async (knownPoints?: number): Promise<number> => {
     if (!userId) {
       throw new Error("No user ID provided");
+    }
+
+    // The server routes return the new total; skip the extra request then.
+    if (typeof knownPoints === "number") {
+      setProfile(prev => prev ? { ...prev, points: knownPoints } : null);
+      return knownPoints;
     }
 
     console.log("[Profile] Updating user points...");
@@ -173,6 +186,25 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
       setLoading(false);
     }
   }, [userId, fetchLocationForWeather, fetchFullProfile]);
+
+  // The startup profile may come from the on-device copy; when the background
+  // auth refresh brings the latest record, pick up points/selfies from it.
+  useEffect(() => {
+    if (!userId) return;
+    return pb.authStore.onChange((_token, model) => {
+      if (!model || model.id !== userId) return;
+      setProfile(prev => {
+        if (!prev) return prev;
+        const selfieUrls = getSelfieUrls(model);
+        return {
+          ...prev,
+          points: model.points || 0,
+          selfieUrls: Object.keys(selfieUrls).length > 0 ? selfieUrls : prev.selfieUrls,
+          lastCheckedActivityAt: model.last_checked_activity_at || prev.lastCheckedActivityAt || null,
+        };
+      });
+    });
+  }, [userId]);
 
   // Initial profile fetch with parallel loading for speed
   useEffect(() => {

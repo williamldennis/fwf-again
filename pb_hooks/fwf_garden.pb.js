@@ -41,22 +41,66 @@ onRecordCreate((e) => {
 }, "planted_plants");
 
 // ---------------------------------------------------------------------------
-// Every 15 minutes: refresh stale weather for gardens with growing plants,
-// then credit growth and mark plants ready to harvest.
+// Every 15 minutes:
+//   1. Refresh weather that's older than 30 minutes (gardens with growing plants
+//      first), so gardens follow real weather and friend cards stay current even
+//      when their owner hasn't opened the app. Needs OPENWEATHER_API_KEY.
+//   2. Credit growth for every growing plant and mark ready ones mature.
 // ---------------------------------------------------------------------------
 cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
     const fwf = require(`${__hooks}/lib/fwf.js`);
-    const now = new Date();
-    const STALE_MS = 30 * 60 * 1000;
-    const MAX_WEATHER_FETCHES = 60; // stays well inside OpenWeather's free tier
+    const MAX_WEATHER_FETCHES = 60; // ~5.8k calls/day max, inside OpenWeather's free tier
+    const staleBefore = new Date(Date.now() - 30 * 60 * 1000).toISOString().replace("T", " ");
 
+    // 1. Weather
+    if ($os.getenv("OPENWEATHER_API_KEY")) {
+        try {
+            const stale = arrayOf(new DynamicModel({ id: "" }));
+            $app
+                .db()
+                .newQuery(
+                    `SELECT u.id FROM users u
+                      WHERE (u.latitude != 0 OR u.longitude != 0)
+                        AND (u.weather_updated_at IS NULL OR u.weather_updated_at = '' OR u.weather_updated_at < {:staleBefore})
+                      ORDER BY EXISTS (
+                                 SELECT 1 FROM planted_plants p
+                                  WHERE p.garden_owner = u.id AND (p.harvested_at IS NULL OR p.harvested_at = '')
+                               ) DESC,
+                               u.weather_updated_at ASC
+                      LIMIT ${MAX_WEATHER_FETCHES}`
+                )
+                .bind({ staleBefore: staleBefore })
+                .all(stale);
+
+            for (const row of stale) {
+                try {
+                    const user = $app.findRecordById("users", row.id);
+                    const w = fwf.fetchCurrentWeather(user.getFloat("latitude"), user.getFloat("longitude"));
+                    if (w && w.condition) {
+                        user.set("weather_condition", w.condition);
+                        user.set("weather_icon", w.icon);
+                        user.set("weather_temp", w.temp);
+                        user.set("weather_updated_at", new Date().toISOString());
+                        // Fires the users hook above, which credits growth at the old weather.
+                        $app.save(user);
+                    }
+                } catch (err) {
+                    $app.logger().warn("[fwf] cron: weather refresh failed", "user", row.id, "error", String(err));
+                }
+            }
+        } catch (err) {
+            $app.logger().error("[fwf] cron: weather step failed", "error", String(err));
+        }
+    }
+
+    // 2. Growth
     let ownerIds = [];
     try {
         const rows = arrayOf(new DynamicModel({ owner: "" }));
         $app
             .db()
             .newQuery(
-                "SELECT DISTINCT garden_owner AS owner FROM planted_plants WHERE harvested_at = '' OR harvested_at IS NULL"
+                "SELECT DISTINCT garden_owner AS owner FROM planted_plants WHERE harvested_at IS NULL OR harvested_at = ''"
             )
             .all(rows);
         ownerIds = rows.map((r) => r.owner).filter((id) => !!id);
@@ -65,39 +109,9 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
         return;
     }
 
-    let fetched = 0;
     for (const ownerId of ownerIds) {
-        let owner;
         try {
-            owner = $app.findRecordById("users", ownerId);
-        } catch (_) {
-            continue;
-        }
-
-        // 1. Refresh the owner's weather if it's stale. Saving the new condition
-        //    fires the users hook above, which credits growth at the old weather.
-        const updatedAt = fwf.parseDate(owner.getString("weather_updated_at"));
-        const lat = owner.getFloat("latitude");
-        const lon = owner.getFloat("longitude");
-        const isStale = !updatedAt || now.getTime() - updatedAt.getTime() > STALE_MS;
-        if (isStale && (lat || lon) && fetched < MAX_WEATHER_FETCHES) {
-            try {
-                fetched++;
-                const w = fwf.fetchCurrentWeather(lat, lon);
-                if (w && w.condition) {
-                    owner.set("weather_condition", w.condition);
-                    owner.set("weather_icon", w.icon);
-                    owner.set("weather_temp", w.temp);
-                    owner.set("weather_updated_at", now.toISOString());
-                    $app.save(owner);
-                }
-            } catch (err) {
-                $app.logger().warn("[fwf] cron: weather refresh failed", "user", ownerId, "error", String(err));
-            }
-        }
-
-        // 2. Credit growth up to now at the (possibly new) current weather.
-        try {
+            const owner = $app.findRecordById("users", ownerId);
             fwf.accumulateGarden($app, ownerId, owner.getString("weather_condition"), new Date());
         } catch (err) {
             $app.logger().error("[fwf] cron: growth failed", "user", ownerId, "error", String(err));
