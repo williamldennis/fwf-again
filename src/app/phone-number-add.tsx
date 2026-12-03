@@ -1,10 +1,12 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
     View,
     Text,
     Alert,
     StyleSheet,
-    TouchableOpacity,
+    Pressable,
+    TextInput,
+    InteractionManager,
     ActivityIndicator,
     Image,
     KeyboardAvoidingView,
@@ -28,6 +30,17 @@ export default function PhoneNumberAdd() {
     const [loading, setLoading] = useState(false);
     const [isValid, setIsValid] = useState(false);
     const phoneInput = useRef<PhoneInput>(null);
+    const textInputRef = useRef<TextInput>(null);
+    const canContinue = isValid && !loading;
+
+    // Focus after the screen's push animation finishes. autoFocus fires
+    // mid-transition, so the keyboard and the layout jump as it settles.
+    useEffect(() => {
+        const task = InteractionManager.runAfterInteractions(() => {
+            textInputRef.current?.focus();
+        });
+        return () => task.cancel();
+    }, []);
 
     const handleSave = async () => {
         if (!isValid) {
@@ -89,7 +102,6 @@ export default function PhoneNumberAdd() {
                         setCountryCode(country.cca2)
                     }
                     layout="second"
-                    autoFocus={true}
                     onChangeText={setPhone}
                     onChangeFormattedText={(text) => {
                         setFormattedPhone(text);
@@ -100,9 +112,10 @@ export default function PhoneNumberAdd() {
                     containerStyle={styles.phoneInputContainer}
                     textContainerStyle={styles.phoneInputTextContainer}
                     textInputProps={{
+                        ref: textInputRef,
                         placeholder: "Phone number",
                         keyboardType: "phone-pad",
-                    }}
+                    } as any}
                     textInputStyle={{ fontSize: 17, color: "#222" }}
                     codeTextStyle={{ fontSize: 17, color: "#222" }}
                     flagButtonStyle={{ borderRadius: 12 }}
@@ -110,25 +123,21 @@ export default function PhoneNumberAdd() {
                 <Text style={styles.helperText}>
                     {isValid ? "✓ Valid number" : "Enter a valid phone number"}
                 </Text>
-                <TouchableOpacity
-                    style={[
+                <Pressable
+                    style={({ pressed }) => [
                         styles.button,
-                        (!isValid || loading) && { opacity: 0.2 },
+                        !canContinue && styles.buttonDisabled,
+                        pressed && canContinue && { opacity: 0.8 },
                     ]}
                     onPress={handleSave}
-                    disabled={
-                        !isValid ||
-                        loading ||
-                        !phoneInput.current?.isValidNumber(formattedPhone)
-                    }
-                    activeOpacity={0.8}
+                    disabled={!canContinue}
                 >
                     {loading ? (
                         <ActivityIndicator color="#fff" />
                     ) : (
                         <Text style={styles.buttonText}>Continue</Text>
                     )}
-                </TouchableOpacity>
+                </Pressable>
             </View>
         </KeyboardAvoidingView>
     );
@@ -190,6 +199,10 @@ const styles = StyleSheet.create({
         shadowRadius: 8,
         shadowOffset: { width: 0, height: 2 },
         marginBottom: 24,
+    },
+    buttonDisabled: {
+        backgroundColor: "#A9C9F5",
+        shadowOpacity: 0,
     },
     buttonText: {
         color: "#fff",

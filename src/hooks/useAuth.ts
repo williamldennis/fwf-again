@@ -68,11 +68,14 @@ export function useAuth(): UseAuthResult {
     const initializeAuth = async () => {
       console.log('[Auth] 🚀 Starting auth initialization...');
       try {
-        const isValid = await initAuth();
+        await initAuth();
 
         if (!isMounted) return;
 
-        if (isValid && pb.authStore.model) {
+        // initAuth only restores the saved session once per app launch, so its
+        // result is stale after a sign-up or sign-in later in the same launch.
+        // Read the live auth state instead.
+        if (pb.authStore.isValid && pb.authStore.model) {
           updateUserState(pb.authStore.model, 'init');
         } else {
           console.log('[Auth] ℹ️  No user found');
