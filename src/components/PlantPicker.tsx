@@ -11,6 +11,7 @@ import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { Plant, PlantPickerProps } from "../types/garden";
 import { GrowthService } from "../services/growthService";
+import { harvestXP, isUnlocked, unlockLevel } from "../utils/progression";
 
 // Helper function to get plant image source
 const getPlantImageSource = (imagePath: string) => {
@@ -31,7 +32,8 @@ const getPlantImageSource = (imagePath: string) => {
 interface PlantPickerFullProps extends PlantPickerProps {
     plants: Plant[];
     loading?: boolean;
-    userPoints?: number;
+    /** The planter's level: plants unlock by level, planting is free */
+    userLevel?: number;
 }
 
 export const PlantPicker: React.FC<PlantPickerFullProps> = ({
@@ -41,7 +43,7 @@ export const PlantPicker: React.FC<PlantPickerFullProps> = ({
     weatherCondition,
     plants,
     loading = false,
-    userPoints = 0,
+    userLevel = 1,
 }) => {
     // Haptic feedback when selecting a plant
     const handlePlantSelection = async (plantId: string) => {
@@ -53,10 +55,8 @@ export const PlantPicker: React.FC<PlantPickerFullProps> = ({
         onSelectPlant(plantId);
     };
 
-    // Check if user can afford a plant
-    const canAffordPlant = (plant: Plant) => {
-        return userPoints >= (plant.planting_cost || 0);
-    };
+    // Plants open up as you level; planting itself is free
+    const canAffordPlant = (plant: Plant) => isUnlocked(plant, userLevel);
     // Preload images when component mounts
     React.useEffect(() => {
         plants.forEach((plant) => {
@@ -106,10 +106,10 @@ export const PlantPicker: React.FC<PlantPickerFullProps> = ({
                             </View>
                         ) : (
                             <FlatList
-                                data={plants.sort(
+                                data={[...plants].sort(
                                     (a, b) =>
-                                        (a.planting_cost || 0) -
-                                        (b.planting_cost || 0)
+                                        unlockLevel(a) - unlockLevel(b) ||
+                                        a.name.localeCompare(b.name)
                                 )}
                                 keyExtractor={(item) => item.id}
                                 renderItem={({ item }) => (
@@ -164,22 +164,18 @@ export const PlantPicker: React.FC<PlantPickerFullProps> = ({
                                                                 styles.insufficientPointsText,
                                                         ]}
                                                     >
-                                                        {(item.planting_cost ||
-                                                            0) === 0
-                                                            ? "Free"
-                                                            : `${item.planting_cost || 0} pts`}
+                                                        {canAffordPlant(item)
+                                                            ? `+${harvestXP(item)} XP`
+                                                            : `🔒 Level ${unlockLevel(item)}`}
                                                     </Text>
                                                     <Text
                                                         style={
                                                             styles.profitText
                                                         }
                                                     >
-                                                        +
-                                                        {(item.harvest_points ||
-                                                            0) -
-                                                            (item.planting_cost ||
-                                                                0)}{" "}
-                                                        profit
+                                                        {canAffordPlant(item)
+                                                            ? "when harvested"
+                                                            : "to unlock"}
                                                     </Text>
                                                 </View>
                                             </View>

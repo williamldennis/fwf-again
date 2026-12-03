@@ -1,380 +1,87 @@
 import { GardenService } from '../../services/gardenService';
-import { GrowthService } from '../../services/growthService';
+import { pb, fwfApi } from '../../utils/pocketbase';
 
-// Import the mocked modules
-import { supabase } from '../../utils/supabase';
-
-// Mock the supabase module
-jest.mock('../../utils/supabase', () => ({
-  supabase: {
-    from: jest.fn()
-  }
-}));
-
-// Mock GrowthService
-jest.mock('../../services/growthService', () => ({
-  GrowthService: {
-    calculateGrowthStage: jest.fn()
-  }
-}));
+const planted = () => pb.collection('planted_plants') as any;
 
 describe('GardenService', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-  });
-
-  describe('fetchAvailablePlants', () => {
-    it('should fetch and return available plants', async () => {
-      const mockPlants = [
-        { id: '1', name: 'Sunflower', growth_time_hours: 24 },
-        { id: '2', name: 'Cactus', growth_time_hours: 48 }
-      ];
-
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        order: jest.fn().mockResolvedValue({ data: mockPlants, error: null })
-      };
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
-
-      const result = await GardenService.fetchAvailablePlants();
-
-      expect(supabase.from).toHaveBeenCalledWith('plants');
-      expect(mockQuery.select).toHaveBeenCalledWith('*');
-      expect(mockQuery.order).toHaveBeenCalledWith('name');
-      expect(result).toEqual(mockPlants);
-    });
-
-    it('should handle errors', async () => {
-      const mockError = new Error('Database error');
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        order: jest.fn().mockResolvedValue({ data: null, error: mockError })
-      };
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
-
-      await expect(GardenService.fetchAvailablePlants()).rejects.toThrow('Database error');
-    });
-  });
-
-  describe('fetchPlantedPlants', () => {
-    it('should fetch planted plants for a specific friend', async () => {
-      const mockPlantedPlants = [
-        {
-          id: '1',
-          garden_owner_id: 'friend1',
-          plant: { id: '1', name: 'Sunflower' }
-        }
-      ];
-
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        is: jest.fn().mockReturnThis(),
-        order: jest.fn().mockResolvedValue({ data: mockPlantedPlants, error: null })
-      };
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
-
-      const result = await GardenService.fetchPlantedPlants('friend1');
-
-      expect(supabase.from).toHaveBeenCalledWith('planted_plants');
-      expect(mockQuery.select).toHaveBeenCalledWith('*, plant:plants(*)');
-      expect(mockQuery.eq).toHaveBeenCalledWith('garden_owner_id', 'friend1');
-      expect(mockQuery.is).toHaveBeenCalledWith('harvested_at', null);
-      expect(result).toEqual(mockPlantedPlants);
-    });
-  });
-
   describe('fetchAllPlantedPlantsBatch', () => {
-    it('should fetch planted plants for multiple users and group them', async () => {
-      const mockAllPlants = [
-        {
-          id: '1',
-          garden_owner_id: 'user1',
-          plant: { id: '1', name: 'Sunflower' }
-        },
-        {
-          id: '2',
-          garden_owner_id: 'user1',
-          plant: { id: '2', name: 'Cactus' }
-        },
-        {
-          id: '3',
-          garden_owner_id: 'user2',
-          plant: { id: '1', name: 'Sunflower' }
-        }
-      ];
+    it('fetches every garden in one filtered request and groups by owner', async () => {
+      planted().getFullList.mockResolvedValue([
+        { id: 'p1', garden_owner: 'me' },
+        { id: 'p2', garden_owner: 'friend' },
+        { id: 'p3', garden_owner: 'me' },
+      ]);
 
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        in: jest.fn().mockReturnThis(),
-        is: jest.fn().mockReturnThis(),
-        order: jest.fn().mockResolvedValue({ data: mockAllPlants, error: null })
-      };
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
+      const result = await GardenService.fetchAllPlantedPlantsBatch(['me', 'friend']);
 
-      const result = await GardenService.fetchAllPlantedPlantsBatch(['user1', 'user2']);
-
-      expect(supabase.from).toHaveBeenCalledWith('planted_plants');
-      expect(mockQuery.select).toHaveBeenCalledWith('*, plant:plants(*)');
-      expect(mockQuery.in).toHaveBeenCalledWith('garden_owner_id', ['user1', 'user2']);
-      expect(result).toEqual({
-        user1: [
-          { id: '1', garden_owner_id: 'user1', plant: { id: '1', name: 'Sunflower' } },
-          { id: '2', garden_owner_id: 'user1', plant: { id: '2', name: 'Cactus' } }
-        ],
-        user2: [
-          { id: '3', garden_owner_id: 'user2', plant: { id: '1', name: 'Sunflower' } }
-        ]
-      });
+      expect(planted().getFullList).toHaveBeenCalledTimes(1);
+      const { filter, expand } = planted().getFullList.mock.calls[0][0];
+      expect(filter).toBe("(garden_owner = 'me' || garden_owner = 'friend') && harvested_at = null");
+      expect(expand).toBe('plant');
+      expect(result.me.map((p: any) => p.id)).toEqual(['p1', 'p3']);
+      expect(result.friend.map((p: any) => p.id)).toEqual(['p2']);
     });
 
-    it('should return empty object for empty userIds array', async () => {
-      const result = await GardenService.fetchAllPlantedPlantsBatch([]);
-      expect(result).toEqual({});
-      expect(supabase.from).not.toHaveBeenCalled();
+    it('makes no request when there are no gardens', async () => {
+      expect(await GardenService.fetchAllPlantedPlantsBatch([])).toEqual({});
+      expect(planted().getFullList).not.toHaveBeenCalled();
+    });
+
+    it('escapes ids in the filter', async () => {
+      await GardenService.fetchAllPlantedPlantsBatch(["x' || '1'='1"]);
+      const { filter } = planted().getFullList.mock.calls[0][0];
+      expect(filter).toContain("garden_owner = 'x\\' || \\'1\\'=\\'1'");
     });
   });
 
   describe('plantSeed', () => {
-    it('should plant a seed successfully', async () => {
-      const mockAvailablePlants = [
-        { id: '1', name: 'Sunflower', planting_cost: 5 },
-        { id: '2', name: 'Cactus', planting_cost: 4 }
-      ];
-
-      const mockPlantedPlant = {
-        id: 'new-plant-id',
-        garden_owner_id: 'friend1',
-        planter_id: 'user1',
-        plant_id: '1',
-        current_stage: 2,
-        is_mature: false,
-        slot: 0
-      };
-
-      // Mock for slot check (empty result = slot available)
-      const mockSlotQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        is: jest.fn().mockResolvedValue({ data: [], error: null })
-      };
-
-      // Mock for plant insertion
-      const mockInsertQuery = {
-        insert: jest.fn().mockReturnThis(),
-        select: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({ data: mockPlantedPlant, error: null })
-      };
-
-      (supabase.from as jest.Mock)
-        .mockReturnValueOnce(mockSlotQuery)
-        .mockReturnValueOnce(mockInsertQuery);
+    it('plants (free) through the server route and attaches the plant for display', async () => {
+      (fwfApi as jest.Mock).mockResolvedValue({ plantedPlant: { id: 'pp1', slot: 2 } });
+      const rose = { id: 'rose', name: 'Rose' };
 
       const result = await GardenService.plantSeed({
-        friendId: 'friend1',
-        slotIdx: 0,
-        plantId: '1',
-        userId: 'user1',
-        availablePlants: mockAvailablePlants
+        friendId: 'friend',
+        slotIdx: 2,
+        plantId: 'rose',
+        availablePlants: [rose],
       });
 
-      expect(supabase.from).toHaveBeenCalledWith('planted_plants');
-      expect(mockSlotQuery.eq).toHaveBeenCalledWith('garden_owner_id', 'friend1');
-      expect(mockSlotQuery.eq).toHaveBeenCalledWith('slot', 0);
-      expect(mockInsertQuery.insert).toHaveBeenCalledWith({
-        garden_owner_id: 'friend1',
-        planter_id: 'user1',
-        plant_id: '1',
-        current_stage: 2,
-        is_mature: false,
-        slot: 0
-      });
-      expect(result).toEqual({
-        ...mockPlantedPlant,
-        plant: mockAvailablePlants[0]
-      });
+      expect(fwfApi).toHaveBeenCalledWith('plant', { gardenOwnerId: 'friend', slot: 2, plantId: 'rose' });
+      expect(result.plantedPlant.expand.plant).toBe(rose);
     });
 
-    it('should throw error when slot is occupied', async () => {
-      const mockAvailablePlants = [{ id: '1', name: 'Sunflower', planting_cost: 0 }];
-      
-      const mockSlotQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        is: jest.fn().mockResolvedValue({ data: [{ id: 'existing-plant' }], error: null })
-      };
-
-      (supabase.from as jest.Mock).mockReturnValue(mockSlotQuery);
-
-      await expect(GardenService.plantSeed({
-        friendId: 'friend1',
-        slotIdx: 0,
-        plantId: '1',
-        userId: 'user1',
-        availablePlants: mockAvailablePlants
-      })).rejects.toThrow('Slot Occupied');
+    it("surfaces the server's message", async () => {
+      (fwfApi as jest.Mock).mockRejectedValue({ response: { message: 'This pot is already occupied.' } });
+      await expect(
+        GardenService.plantSeed({ friendId: 'f', slotIdx: 0, plantId: 'p', availablePlants: [] })
+      ).rejects.toThrow('This pot is already occupied.');
     });
   });
 
-  describe('refreshUserPoints', () => {
-    it('should fetch and return user points', async () => {
-      const mockProfile = { points: 150 };
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({ data: mockProfile, error: null })
-      };
-
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
-
-      const result = await GardenService.refreshUserPoints('user1');
-
-      expect(supabase.from).toHaveBeenCalledWith('profiles');
-      expect(mockQuery.select).toHaveBeenCalledWith('points');
-      expect(mockQuery.eq).toHaveBeenCalledWith('id', 'user1');
-      expect(result).toBe(150);
+  describe('harvestPlant', () => {
+    it('harvests through the server route, which pays XP', async () => {
+      const response = { harvestXP: 50, xp: { success: true, newTotalXP: 530, newLevel: 4, leveledUp: false }, plantName: 'Rose' };
+      (fwfApi as jest.Mock).mockResolvedValue(response);
+      const result = await GardenService.harvestPlant('pp1');
+      expect(fwfApi).toHaveBeenCalledWith('harvest', { plantedPlantId: 'pp1' });
+      expect(result).toEqual(response);
     });
 
-    it('should return 0 when profile not found', async () => {
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({ data: null, error: null })
-      };
+    it("surfaces a locked plant's message", async () => {
+      (fwfApi as jest.Mock).mockRejectedValue({ response: { message: 'Pine Tree unlocks at level 10.' } });
+      await expect(
+        GardenService.plantSeed({ friendId: 'f', slotIdx: 0, plantId: 'pine', availablePlants: [] })
+      ).rejects.toThrow('unlocks at level 10');
+    });
 
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
-
-      const result = await GardenService.refreshUserPoints('user1');
-      expect(result).toBe(0);
+    it("surfaces the server's message", async () => {
+      (fwfApi as jest.Mock).mockRejectedValue({ response: { message: "This plant isn't ready to harvest yet." } });
+      await expect(GardenService.harvestPlant('pp1')).rejects.toThrow("isn't ready");
     });
   });
 
-  describe('updatePlantGrowth', () => {
-    it('should update plant growth for immature plants', async () => {
-      const mockPlantedPlants = [
-        {
-          id: '1',
-          garden_owner_id: 'user1',
-          plant: { id: '1', name: 'Sunflower' },
-          is_mature: false
-        }
-      ];
-
-      const mockProfile = { weather_condition: 'clear' };
-
-      // Mock for planted plants query
-      const mockPlantedQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ data: mockPlantedPlants, error: null })
-      };
-
-      // Mock for profile query
-      const mockProfileQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockReturnThis(),
-        single: jest.fn().mockResolvedValue({ data: mockProfile, error: null })
-      };
-
-      // Mock for update query
-      const mockUpdateQuery = {
-        update: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ data: null, error: null })
-      };
-
-      (supabase.from as jest.Mock)
-        .mockReturnValueOnce(mockPlantedQuery)
-        .mockReturnValueOnce(mockProfileQuery)
-        .mockReturnValueOnce(mockUpdateQuery);
-
-      // Mock GrowthService
-      (GrowthService.calculateGrowthStage as jest.Mock).mockReturnValue({
-        stage: 5,
-        progress: 100
-      });
-
-      await GardenService.updatePlantGrowth();
-
-      expect(supabase.from).toHaveBeenCalledWith('planted_plants');
-      expect(mockPlantedQuery.select).toHaveBeenCalledWith('*, plant:plants(*)');
-      expect(mockPlantedQuery.eq).toHaveBeenCalledWith('is_mature', false);
-    });
-
-    it('should handle empty planted plants', async () => {
-      const mockPlantedQuery = {
-        select: jest.fn().mockReturnThis(),
-        eq: jest.fn().mockResolvedValue({ data: [], error: null })
-      };
-
-      (supabase.from as jest.Mock).mockReturnValue(mockPlantedQuery);
-
-      await GardenService.updatePlantGrowth();
-
-      expect(supabase.from).toHaveBeenCalledWith('planted_plants');
-      // Should not make additional calls since no plants to process
-    });
+  it('no longer recalculates growth on the phone', async () => {
+    await GardenService.updatePlantGrowth();
+    expect(pb.collection).not.toHaveBeenCalled();
   });
-
-  describe('planting costs', () => {
-    it('should include planting_cost in plant data structure', async () => {
-      const mockPlants = [
-        { 
-          id: '1', 
-          name: 'Mushroom', 
-          growth_time_hours: 2,
-          planting_cost: 3,
-          harvest_points: 8
-        },
-        { 
-          id: '2', 
-          name: 'Pine Tree', 
-          growth_time_hours: 8,
-          planting_cost: 12,
-          harvest_points: 25
-        }
-      ];
-
-      const mockQuery = {
-        select: jest.fn().mockReturnThis(),
-        order: jest.fn().mockResolvedValue({ data: mockPlants, error: null })
-      };
-      (supabase.from as jest.Mock).mockReturnValue(mockQuery);
-
-      const result = await GardenService.fetchAvailablePlants();
-
-      expect(result).toEqual(mockPlants);
-      expect(result[0]).toHaveProperty('planting_cost', 3);
-      expect(result[1]).toHaveProperty('planting_cost', 12);
-    });
-
-    it('should validate planting cost calculations', () => {
-      const mockPlants = [
-        { name: 'Mushroom', planting_cost: 3, harvest_points: 8 },
-        { name: 'Cactus', planting_cost: 4, harvest_points: 12 },
-        { name: 'Sunflower', planting_cost: 0, harvest_points: 5 },
-        { name: 'Water Lily', planting_cost: 7, harvest_points: 18 },
-        { name: 'Fern', planting_cost: 8, harvest_points: 15 },
-        { name: 'Pine Tree', planting_cost: 12, harvest_points: 25 }
-      ];
-
-      // Test profit calculations
-      const profits = mockPlants.map(plant => ({
-        name: plant.name,
-        profit: plant.harvest_points - plant.planting_cost
-      }));
-
-      expect(profits).toEqual([
-        { name: 'Mushroom', profit: 5 },
-        { name: 'Cactus', profit: 8 },
-        { name: 'Sunflower', profit: 5 },
-        { name: 'Water Lily', profit: 11 },
-        { name: 'Fern', profit: 7 },
-        { name: 'Pine Tree', profit: 13 }
-      ]);
-
-      // Verify all plants have positive profit
-      profits.forEach(({ name, profit }) => {
-        expect(profit).toBeGreaterThan(0);
-      });
-    });
-  });
-}); 
+});

@@ -4,6 +4,7 @@ import { View, Text, ScrollView, Dimensions, TouchableOpacity } from "react-nati
 import { Image } from "expo-image";
 import { resolveTimezone } from "../utils/weatherDisplay";
 import { pickSelfieUrl } from "../utils/selfies";
+import { potsForLevel } from "../utils/progression";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import LottieView from "lottie-react-native";
 import GardenArea from "./GardenArea";
@@ -122,6 +123,15 @@ export const FriendCard: React.FC<FriendCardProps> = ({
 }) => {
     const [showWeatherModal, setShowWeatherModal] = useState(false);
 
+    // Fetch this friend's forecast when their card renders. (Hooks must run
+    // before any early return.)
+    React.useEffect(() => {
+        if (friend && friend.id) {
+            onFetchForecast(friend);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [friend?.id, onFetchForecast]);
+
     // Validate friend data
     if (!friend || !friend.id) {
         if (__DEV__) {
@@ -129,13 +139,6 @@ export const FriendCard: React.FC<FriendCardProps> = ({
         }
         return null;
     }
-
-    // Trigger forecast fetch when component renders
-    React.useEffect(() => {
-        if (friend && friend.id) {
-            onFetchForecast(friend);
-        }
-    }, [friend.id, onFetchForecast]);
 
     // Debug logging only in development
     // if (__DEV__) {
@@ -267,7 +270,7 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                             {friend.contact_name || "Unknown"}
                         </Text>
 
-                        {/* Points and Level as subheader */}
+                        {/* Level as subheader */}
                         <View
                             style={{
                                 flexDirection: "row",
@@ -276,41 +279,6 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                 marginBottom: 20,
                             }}
                         >
-                            {/* Points */}
-                            <View
-                                style={{
-                                    flexDirection: "row",
-                                    alignItems: "center",
-                                    backgroundColor: "rgba(0, 122, 255, 0.1)",
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 6,
-                                    borderRadius: 20,
-                                    minWidth: 60,
-                                    justifyContent: "center",
-                                }}
-                            >
-                                <Text
-                                    style={{
-                                        fontSize: 16,
-                                        fontWeight: "bold",
-                                        color: "#007AFF",
-                                        marginRight: 2,
-                                    }}
-                                >
-                                    {friend.points || 0}
-                                </Text>
-                                <Text
-                                    style={{
-                                        fontSize: 12,
-                                        fontWeight: "500",
-                                        color: "#007AFF",
-                                        opacity: 0.8,
-                                    }}
-                                >
-                                    pts
-                                </Text>
-                            </View>
-
                             {/* Level */}
                             <View
                                 style={{
@@ -428,8 +396,9 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                     onPlantPress(friend.id, slotIdx)
                                 }
                                 onPlantDetailsPress={onPlantDetailsPress}
+                                potCount={potsForLevel(friend.current_level)}
                                 isGardenFull={
-                                    (plantedPlants[friend.id] || []).length >= 3
+                                    (plantedPlants[friend.id] || []).length >= potsForLevel(friend.current_level)
                                 }
                             />
                         </View>
@@ -496,7 +465,7 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                         marginBottom: 16,
                                     }}
                                 >
-                                    Today's Hourly Forecast
+                                    Today&apos;s Hourly Forecast
                                 </Text>
                             <GestureDetector gesture={Gesture.Native()}>
                                 <ScrollView

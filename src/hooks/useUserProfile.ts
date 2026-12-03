@@ -4,7 +4,6 @@ import * as Location from 'expo-location';
 
 export interface UserProfile {
   selfieUrls: Record<string, string> | null;
-  points: number;
   latitude: number | null;
   longitude: number | null;
   lastCheckedActivityAt?: string | null;
@@ -15,7 +14,6 @@ export interface UseUserProfileResult {
   // Separate loading states for better UX
   weatherLoading: boolean;
   profileLoading: boolean;
-  updatePoints: (knownPoints?: number) => Promise<number>;
   updateProfile: (updates: Partial<UserProfile>) => Promise<void>;
   refreshProfile: () => Promise<void>;
   loading: boolean;
@@ -79,7 +77,7 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
       const profileData =
         cached && cached.id === userId ? cached : await pb.collection("users").getOne(userId);
 
-      console.log(`[Profile] Full profile loaded: points=${profileData?.points || 0}`);
+      console.log("[Profile] Full profile loaded");
 
       // Set the complete profile data, but preserve fresh location if available
       setProfile(prev => {
@@ -87,7 +85,6 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
         const selfieUrls = getSelfieUrls(profileData);
         const userProfile: UserProfile = {
           selfieUrls: Object.keys(selfieUrls).length > 0 ? selfieUrls : null,
-          points: profileData.points || 0,
           // Preserve fresh location if we have it, otherwise use database location
           latitude: prev?.latitude || profileData.latitude,
           longitude: prev?.longitude || profileData.longitude,
@@ -104,36 +101,6 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
     }
   }, []);
 
-  // Update user points (used after harvesting)
-  const updatePoints = useCallback(async (knownPoints?: number): Promise<number> => {
-    if (!userId) {
-      throw new Error("No user ID provided");
-    }
-
-    // The server routes return the new total; skip the extra request then.
-    if (typeof knownPoints === "number") {
-      setProfile(prev => prev ? { ...prev, points: knownPoints } : null);
-      return knownPoints;
-    }
-
-    console.log("[Profile] Updating user points...");
-
-    try {
-      const profileData = await pb.collection("users").getOne(userId);
-
-      const newPoints = profileData?.points || 0;
-      console.log(`[Profile] Points updated: ${newPoints}`);
-
-      // Update local state
-      setProfile(prev => prev ? { ...prev, points: newPoints } : null);
-
-      return newPoints;
-    } catch (err) {
-      console.error("[Profile] Points update error:", err);
-      throw err;
-    }
-  }, [userId]);
-
   // Update profile data
   const updateProfile = useCallback(async (updates: Partial<UserProfile>): Promise<void> => {
     if (!userId) {
@@ -148,7 +115,6 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
       if (updates.latitude !== undefined) updateData.latitude = updates.latitude;
       if (updates.longitude !== undefined) updateData.longitude = updates.longitude;
       if (updates.selfieUrls !== undefined) updateData.selfie_urls = updates.selfieUrls;
-      if (updates.points !== undefined) updateData.points = updates.points;
 
       await pb.collection("users").update(userId, updateData);
 
@@ -188,7 +154,7 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
   }, [userId, fetchLocationForWeather, fetchFullProfile]);
 
   // The startup profile may come from the on-device copy; when the background
-  // auth refresh brings the latest record, pick up points/selfies from it.
+  // auth refresh brings the latest record, pick up selfies and activity state from it.
   useEffect(() => {
     if (!userId) return;
     return pb.authStore.onChange((_token, model) => {
@@ -198,7 +164,6 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
         const selfieUrls = getSelfieUrls(model);
         return {
           ...prev,
-          points: model.points || 0,
           selfieUrls: Object.keys(selfieUrls).length > 0 ? selfieUrls : prev.selfieUrls,
           lastCheckedActivityAt: model.last_checked_activity_at || prev.lastCheckedActivityAt || null,
         };
@@ -235,7 +200,6 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
             longitude: locationResult.longitude,
           } : {
             selfieUrls: null,
-            points: 0,
             latitude: locationResult.latitude,
             longitude: locationResult.longitude,
           });
@@ -256,7 +220,6 @@ export function useUserProfile(userId: string | null): UseUserProfileResult {
     profile,
     weatherLoading,
     profileLoading,
-    updatePoints,
     updateProfile,
     refreshProfile,
     loading,

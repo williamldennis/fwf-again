@@ -252,7 +252,7 @@ export const AchievementDrawer: React.FC<AchievementDrawerProps> = ({
                                         </View>
                                         <View style={styles.xpActionContent}>
                                             <Text style={styles.xpActionName}>
-                                                Plant in Friend's Garden
+                                                Plant in Friend&apos;s Garden
                                             </Text>
                                         </View>
                                         <View style={styles.xpReward}>

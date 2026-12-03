@@ -10,6 +10,7 @@ import {
     ActivityIndicator,
 } from "react-native";
 import { Image } from "expo-image";
+import { harvestXP, unlockLevel } from "../utils/progression";
 import * as Haptics from "expo-haptics";
 import useAchievements from "../hooks/useAchievements";
 import AchievementCategory from "./AchievementCategory";
@@ -23,7 +24,8 @@ interface PlantStats {
     timesPlanted: number;
     timesHarvested: number;
     growthTimeHours: number;
-    harvestPoints: number;
+    harvestXP: number;
+    unlockLevel: number;
     weatherBonus: {
         sunny: number;
         cloudy: number;
@@ -35,7 +37,6 @@ interface GardenProfileModalProps {
     visible: boolean;
     onClose: () => void;
     userId: string | null;
-    currentPoints: number;
     xpData?: {
         total_xp: number;
         current_level: number;
@@ -59,7 +60,6 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
     visible,
     onClose,
     userId,
-    currentPoints,
     xpData,
     refreshTrigger,
 }) => {
@@ -118,7 +118,8 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
                     timesPlanted: activityStats.planted,
                     timesHarvested: activityStats.harvested,
                     growthTimeHours: plant.growth_time_hours || 0,
-                    harvestPoints: plant.harvest_points || 10,
+                    harvestXP: harvestXP(plant),
+                    unlockLevel: unlockLevel(plant),
                     weatherBonus: plant.weather_bonus || { sunny: 1, cloudy: 1, rainy: 1 },
                 };
             });
@@ -190,9 +191,9 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
 
                 <View style={styles.statDivider} />
 
-                {/* Points */}
+                {/* XP */}
                 <View style={styles.statItem}>
-                    <Text style={styles.statValue}>{currentPoints} pts</Text>
+                    <Text style={styles.statValue}>{xpData?.total_xp || 0} XP</Text>
                     <Text style={styles.statLabel}>{totalHarvests} harvests</Text>
                 </View>
             </View>
@@ -218,10 +219,10 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
                     </View>
                     <View style={styles.expandedRow}>
                         <Text style={styles.expandedLabel}>Harvest a plant</Text>
-                        <Text style={styles.expandedValue}>+20 XP</Text>
+                        <Text style={styles.expandedValue}>+26 to +58 XP</Text>
                     </View>
                     <View style={styles.expandedRow}>
-                        <Text style={styles.expandedLabel}>Plant in friend's garden</Text>
+                        <Text style={styles.expandedLabel}>Plant in friend&apos;s garden</Text>
                         <Text style={styles.expandedValue}>+25 XP</Text>
                     </View>
                     <View style={styles.expandedRow}>
@@ -233,17 +234,24 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
                     </Text>
                 </View>
 
-                {/* Points Section */}
+                {/* What levels unlock */}
                 <View style={styles.expandedSection}>
-                    <Text style={styles.expandedSectionTitle}>Points</Text>
+                    <Text style={styles.expandedSectionTitle}>Levels unlock</Text>
                     <View style={styles.expandedRow}>
-                        <Text style={styles.expandedLabel}>Harvest plants</Text>
-                        <Text style={styles.expandedValueEarn}>+5-25 pts</Text>
+                        <Text style={styles.expandedLabel}>New plants</Text>
+                        <Text style={styles.expandedValue}>Levels 2 to 10</Text>
                     </View>
                     <View style={styles.expandedRow}>
-                        <Text style={styles.expandedLabel}>Plant seeds</Text>
-                        <Text style={styles.expandedValueSpend}>-5-15 pts</Text>
+                        <Text style={styles.expandedLabel}>A 4th pot</Text>
+                        <Text style={styles.expandedValue}>Level 5</Text>
                     </View>
+                    <View style={styles.expandedRow}>
+                        <Text style={styles.expandedLabel}>A 5th pot</Text>
+                        <Text style={styles.expandedValue}>Level 10</Text>
+                    </View>
+                    <Text style={styles.expandedSubtext}>
+                        Planting is free. Plants grow faster in the weather they love.
+                    </Text>
                 </View>
             </View>
         );
@@ -292,7 +300,7 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
                     {plant.plantName}
                 </Text>
                 <Text style={styles.plantInfo}>
-                    {plant.growthTimeHours}h · +{plant.harvestPoints} pts
+                    {plant.growthTimeHours}h · +{plant.harvestXP} XP{plant.unlockLevel > 1 ? ` · Lv ${plant.unlockLevel}` : ""}
                 </Text>
                 <View style={styles.weatherRow}>
                     <Text style={styles.weatherBonus}>

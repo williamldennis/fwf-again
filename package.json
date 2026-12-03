@@ -15,7 +15,9 @@
     "test:services": "jest --testPathPattern=services",
     "test:components": "jest --testPathPattern=components",
     "test:integration": "jest --testPathPattern=app",
-    "test:ci": "jest --ci --coverage --watchAll=false"
+    "test:ci": "jest --ci --coverage --watchAll=false",
+    "typecheck": "tsc --noEmit -p tsconfig.ci.json",
+    "check:server": "node scripts/check-server-hooks.mjs"
   },
   "dependencies": {
     "@babel/runtime": "^7.28.2",
@@ -97,7 +99,7 @@
     "jest-expo": "~55.0.16",
     "prettier": "^3.6.2",
     "prettier-plugin-tailwindcss": "^0.5.14",
-    "react-test-renderer": "19.0.0",
+    "react-test-renderer": "^19.2.0",
     "tailwindcss": "^3.4.17",
     "ts-jest": "^29.4.0",
     "typescript": "~5.9.2"
