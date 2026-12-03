@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { View, Text, ScrollView, Dimensions, TouchableOpacity } from "react-native";
 // expo-image keeps a memory + disk cache, so selfies don't re-download on every launch.
 import { Image } from "expo-image";
+import { resolveTimezone } from "../utils/weatherDisplay";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import LottieView from "lottie-react-native";
 import GardenArea from "./GardenArea";
@@ -737,12 +738,13 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                         description: getWeatherDescription(friend.weather_condition || "Clear")
                     }],
                     wind: { speed: 0 },
-                    name: friend.city || friend.contact_name,
+                    name: friend.city_name || friend.contact_name,
                 }}
                 hourlyForecast={hourlyForecast}
                 hourlyForGraph={hourlyForGraph}
                 dailyForecast={dailyForecast}
-                cityName={friend.city || friend.contact_name}
+                cityName={friend.city_name || friend.contact_name}
+                timezone={resolveTimezone(null, friend.latitude, friend.longitude)}
             />
         </View>
     );

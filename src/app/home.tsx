@@ -50,7 +50,8 @@ import SparkleParticles from "../components/SparkleParticles";
 import { Plant } from "../types/garden";
 import { GrowthService } from "../services/growthService";
 import { TimeCalculationService } from "../services/timeCalculationService";
-import { CompleteWeatherData, HourlyForGraph, WeatherData, WeatherDataType, WeatherService } from "../services/weatherService";
+import { HourlyForGraph, WeatherService } from "../services/weatherService";
+import { toDisplayWeather } from "../utils/weatherDisplay";
 import { ContactsService, Friend } from "../services/contactsService";
 import FiveDayForecast from "../components/FiveDayForecast";
 import { analytics } from "../services/analyticsService";
@@ -164,6 +165,7 @@ export default function Home() {
         daily,
         hourlyForGraph,
         cityName,
+        timezone: weatherTimezone,
         backgroundColor,
         loading: weatherLoading,
         error: weatherError,
@@ -1006,6 +1008,7 @@ export default function Home() {
                 hourly: any[];
                 daily: any[];
                 hourlyForGraph: any[];
+                timezone?: string;
             }
         >
     >({});
@@ -1023,91 +1026,37 @@ export default function Home() {
     // Weather modal state
     const [showWeatherModal, setShowWeatherModal] = useState(false);
 
-    // Helper to fetch and cache friend forecast - memoized to prevent duplicate calls
-    // Uses a ref to track in-flight fetches, preventing race conditions when component re-renders
+    // A friend's forecast, fetched once per session when their card needs it.
+    // The server already stores it (refreshed every 30 min); no OpenWeather call.
     const fetchFriendForecast = useCallback(async (friend: any) => {
-        if (!friend.latitude || !friend.longitude) return;
-
-        // Use ref to prevent duplicate fetches (checks both in-flight and completed)
+        if (!friend?.id) return;
         if (fetchedFriendIdsRef.current.has(friend.id)) return;
-
-        // Mark as fetching IMMEDIATELY to prevent concurrent calls
         fetchedFriendIdsRef.current.add(friend.id);
 
         try {
-            console.log(
-                `[Friends] 🌤️ Fetching complete weather data for ${friend.contact_name} at ${friend.latitude}, ${friend.longitude}`
-            );
-            const cachedDataResponse = await WeatherService.getCachedWeatherData(friend.latitude, friend.longitude, WeatherDataType.Complete);
-            if (cachedDataResponse.success && cachedDataResponse.data && cachedDataResponse.data.completeData) {
-                const cachedData = cachedDataResponse.data.completeData;
-                setFriendForecasts((prev) => ({
-                    ...prev,
-                    [friend.id]: {
-                        forecast: cachedData.forecast,
-                        hourly: cachedData.hourly || [],
-                        daily: cachedData.daily || [],
-                        hourlyForGraph: cachedData.hourlyForGraph || [],
-                    },
-                }));
-                console.log(
-                    `[Friends] ✅ Complete weather data cached for ${friend.contact_name} using cached data`
-                );
-            } else {
-                // Nothing fresh in the shared cache: one OneCall request. The
-                // friend's city is already known from the friends list.
-                const knownCity =
-                    friend.city_name && friend.city_name !== "Unknown" ? friend.city_name : undefined;
-                const weatherData: WeatherData = await WeatherService.fetchWeatherData(
-                    friend.latitude,
-                    friend.longitude,
-                    knownCity
-                );
-                // Use hourly forecast for graph (saves ~25 API calls per friend)
-                const hourlyData = weatherData.hourly || [];
-                setFriendForecasts((prev) => ({
-                    ...prev,
-                    [friend.id]: {
-                        forecast: weatherData.forecast,
-                        hourly: hourlyData,
-                        daily: weatherData.daily || [],
-                        hourlyForGraph: hourlyData.slice(0, 25),
-                    },
-                }));
-                const cityNameResult = weatherData.current?.name || knownCity || "Unknown";
-                let localHour = 12;
-                try {
-                    const timezone = tzlookup(friend.latitude, friend.longitude);
-                    const localTime = DateTime.now().setZone(timezone);
-                    localHour = localTime.hour;
-                } catch (e) {
-                    console.warn("⚠️ Could not determine timezone, using default hour");
-                }
-                const bgColor = getBackgroundColor(localHour);
-                const completeWeatherData: CompleteWeatherData = {
-                    current: weatherData.current,
-                    forecast: weatherData.forecast,
-                    hourly: hourlyData,
-                    hourlyForGraph: hourlyData.slice(0, 25),
-                    daily: weatherData.daily,
-                    cityName: cityNameResult,
-                    localHour,
-                    backgroundColor: bgColor,
-                };
-                await WeatherService.saveWeatherData(friend.latitude, friend.longitude, completeWeatherData, WeatherDataType.Complete);
-                console.log(
-                    `[Friends] ✅ Complete weather data cached for ${friend.contact_name} with fetched data`
-                );
+            const byUser = await WeatherService.getWeatherForUsers([friend.id]);
+            const stored = byUser[friend.id];
+            if (!stored) {
+                fetchedFriendIdsRef.current.delete(friend.id);
+                return;
             }
+            const display = toDisplayWeather(stored, friend.latitude, friend.longitude);
+            setFriendForecasts((prev) => ({
+                ...prev,
+                [friend.id]: {
+                    forecast: display.forecast,
+                    hourly: display.hourly || [],
+                    daily: display.daily || [],
+                    hourlyForGraph: display.hourlyForGraph,
+                    timezone: display.timezone,
+                },
+            }));
         } catch (e) {
-            // Remove from ref on error so it can be retried
+            // Allow a retry next time the card asks
             fetchedFriendIdsRef.current.delete(friend.id);
-            console.warn(
-                `[Friends] ⚠️ Could not fetch weather data for ${friend.contact_name}:`,
-                e
-            );
+            console.warn(`[Friends] Could not load forecast for ${friend.contact_name}:`, e);
         }
-    }, []); // Empty deps - uses ref and state setter functions only
+    }, []);
 
     // Logout handler
     const handleLogout = async () => {
@@ -1964,6 +1913,7 @@ export default function Home() {
                 hourlyForGraph={hourlyForGraph}
                 dailyForecast={daily}
                 cityName={cityName}
+                timezone={weatherTimezone}
             />
 
             {/* ACTIVITY LOG MODAL */}

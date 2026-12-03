@@ -20,6 +20,8 @@ interface WeatherModalProps {
     hourlyForGraph: HourlyForGraph[];
     dailyForecast: DailyForecast[];
     cityName: string;
+    /** IANA timezone of the location, for the hourly graph's "now" marker */
+    timezone?: string;
 }
 
 const { width } = Dimensions.get("window");
@@ -32,6 +34,7 @@ const WeatherModal: React.FC<WeatherModalProps> = ({
     hourlyForGraph,
     dailyForecast,
     cityName,
+    timezone,
 }) => {
     // console.log("[WeatherModal] hourlyForecast", hourlyForecast); // Debugging line
     const formatTime = (timestamp: number) => {
@@ -143,7 +146,7 @@ const WeatherModal: React.FC<WeatherModalProps> = ({
                             <Text style={styles.forecastSectionTitle}>
                                 Today's Forecast
                             </Text>
-                            <WeatherGraph hourlyForecast={hourlyForecast} hourlyForGraph={hourlyForGraph} city={cityName} />
+                            <WeatherGraph hourlyForecast={hourlyForecast} hourlyForGraph={hourlyForGraph} timezone={timezone} />
                         </View>
                     )}
 

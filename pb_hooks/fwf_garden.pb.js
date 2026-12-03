@@ -42,14 +42,14 @@ onRecordCreate((e) => {
 
 // ---------------------------------------------------------------------------
 // Every 15 minutes:
-//   1. Refresh weather that's older than 30 minutes (gardens with growing plants
-//      first), so gardens follow real weather and friend cards stay current even
-//      when their owner hasn't opened the app. Needs OPENWEATHER_API_KEY.
+//   1. Refresh weather + forecast older than 30 minutes for everyone with a
+//      location (gardens with growing plants first). The app never calls
+//      OpenWeather itself; it reads what's stored here. Needs OPENWEATHER_API_KEY.
 //   2. Credit growth for every growing plant and mark ready ones mature.
 // ---------------------------------------------------------------------------
 cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
     const fwf = require(`${__hooks}/lib/fwf.js`);
-    const MAX_WEATHER_FETCHES = 60; // ~5.8k calls/day max, inside OpenWeather's free tier
+    const MAX_WEATHER_REFRESHES = 1000; // safety cap per run
     const staleBefore = new Date(Date.now() - 30 * 60 * 1000).toISOString().replace("T", " ");
 
     // 1. Weather
@@ -60,30 +60,22 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
                 .db()
                 .newQuery(
                     `SELECT u.id FROM users u
+                       LEFT JOIN user_weather w ON w.user = u.id
                       WHERE (u.latitude != 0 OR u.longitude != 0)
-                        AND (u.weather_updated_at IS NULL OR u.weather_updated_at = '' OR u.weather_updated_at < {:staleBefore})
+                        AND (w.id IS NULL OR w.fetched_at IS NULL OR w.fetched_at = '' OR w.fetched_at < {:staleBefore})
                       ORDER BY EXISTS (
                                  SELECT 1 FROM planted_plants p
                                   WHERE p.garden_owner = u.id AND (p.harvested_at IS NULL OR p.harvested_at = '')
                                ) DESC,
-                               u.weather_updated_at ASC
-                      LIMIT ${MAX_WEATHER_FETCHES}`
+                               w.fetched_at ASC
+                      LIMIT ${MAX_WEATHER_REFRESHES}`
                 )
                 .bind({ staleBefore: staleBefore })
                 .all(stale);
 
             for (const row of stale) {
                 try {
-                    const user = $app.findRecordById("users", row.id);
-                    const w = fwf.fetchCurrentWeather(user.getFloat("latitude"), user.getFloat("longitude"));
-                    if (w && w.condition) {
-                        user.set("weather_condition", w.condition);
-                        user.set("weather_icon", w.icon);
-                        user.set("weather_temp", w.temp);
-                        user.set("weather_updated_at", new Date().toISOString());
-                        // Fires the users hook above, which credits growth at the old weather.
-                        $app.save(user);
-                    }
+                    fwf.refreshUserWeather($app, $app.findRecordById("users", row.id));
                 } catch (err) {
                     $app.logger().warn("[fwf] cron: weather refresh failed", "user", row.id, "error", String(err));
                 }
@@ -411,6 +403,91 @@ routerAdd(
         });
 
         return e.json(200, { saved: Object.keys(byPhone).length });
+    },
+    $apis.requireAuth()
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/fwf/location  { latitude, longitude }
+// The app reports where it is; we refresh weather if it's stale or the user
+// moved, and return their weather + forecast. This is the app's only weather call.
+// ---------------------------------------------------------------------------
+routerAdd(
+    "POST",
+    "/api/fwf/location",
+    (e) => {
+        const fwf = require(`${__hooks}/lib/fwf.js`);
+        const body = e.requestInfo().body || {};
+        const lat = Number(body.latitude);
+        const lon = Number(body.longitude);
+        if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+            throw new BadRequestError("latitude and longitude are required.");
+        }
+
+        const user = e.app.findRecordById("users", e.auth.id);
+        const MOVE_DEG = 0.01; // ~1km
+        const moved =
+            Math.abs(user.getFloat("latitude") - lat) > MOVE_DEG ||
+            Math.abs(user.getFloat("longitude") - lon) > MOVE_DEG;
+        if (moved) {
+            user.set("latitude", lat);
+            user.set("longitude", lon);
+            e.app.save(user);
+        }
+
+        const stored = fwf.findUserWeather(e.app, user.id);
+        if (moved || fwf.isStale(stored)) {
+            try {
+                const fresh = fwf.refreshUserWeather(e.app, user);
+                if (fresh) return e.json(200, { weather: fresh });
+            } catch (err) {
+                e.app.logger().warn("[fwf] location: weather refresh failed", "user", user.id, "error", String(err));
+                // fall back to whatever we have stored
+            }
+        }
+
+        return e.json(200, { weather: fwf.storedPayload(stored) });
+    },
+    $apis.requireAuth()
+);
+
+// ---------------------------------------------------------------------------
+// GET /api/fwf/weather?users=id1,id2
+// Stored weather + forecast for the caller and their friends (no API calls).
+// ---------------------------------------------------------------------------
+routerAdd(
+    "GET",
+    "/api/fwf/weather",
+    (e) => {
+        const fwf = require(`${__hooks}/lib/fwf.js`);
+        const me = e.auth.id;
+        const requested = String(e.request.url.query().get("users") || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => !!s)
+            .slice(0, 50);
+
+        // Only the caller and people in their contacts who are on the app.
+        const allowedRows = arrayOf(new DynamicModel({ id: "" }));
+        e.app
+            .db()
+            .newQuery(
+                `SELECT DISTINCT u.id FROM user_contacts c
+                   JOIN users u ON u.phone_number = c.contact_phone
+                  WHERE c.user = {:me} AND u.phone_number != ''`
+            )
+            .bind({ me: me })
+            .all(allowedRows);
+        const allowed = { [me]: true };
+        for (const r of allowedRows) allowed[r.id] = true;
+
+        const result = {};
+        for (const id of requested) {
+            if (!allowed[id]) continue;
+            const payload = fwf.storedPayload(fwf.findUserWeather(e.app, id));
+            if (payload) result[id] = payload;
+        }
+        return e.json(200, { weather: result });
     },
     $apis.requireAuth()
 );

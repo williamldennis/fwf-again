@@ -188,36 +188,205 @@ function logActivity(app, fields) {
 }
 
 // ---------------------------------------------------------------------------
-// OpenWeather (server-side refresh so gardens grow with real weather even
-// when their owner hasn't opened the app)
+// Weather (the server is the only thing that talks to OpenWeather)
 // ---------------------------------------------------------------------------
 
-function fetchCurrentWeather(lat, lon) {
+const WEATHER_STALE_MS = 30 * 60 * 1000;
+// Re-geocode the city only when someone moves this far (degrees, ~2km).
+const GEOCODE_MOVE_DEG = 0.02;
+
+function openWeatherGet(path) {
     const key = $os.getenv("OPENWEATHER_API_KEY");
-    if (!key) return null;
+    if (!key) throw new Error("OPENWEATHER_API_KEY is not set");
     let res;
     try {
         res = $http.send({
+            // OPENWEATHER_BASE_URL is only for local testing against a stub.
             url:
-                "https://api.openweathermap.org/data/2.5/weather?units=imperial&lat=" +
-                lat +
-                "&lon=" +
-                lon +
-                "&appid=" +
+                ($os.getenv("OPENWEATHER_BASE_URL") || "https://api.openweathermap.org") +
+                path +
+                (path.indexOf("?") >= 0 ? "&" : "?") +
+                "appid=" +
                 key,
             method: "GET",
-            timeout: 10,
+            timeout: 15,
         });
     } catch (err) {
         // Don't let the request URL (which carries the API key) reach the logs.
         throw new Error("OpenWeather request failed: " + String(err).split(key).join("***"));
     }
-    if (res.statusCode !== 200 || !res.json || !res.json.weather) return null;
+    if (res.statusCode !== 200) {
+        throw new Error("OpenWeather returned " + res.statusCode);
+    }
+    return res.json;
+}
+
+function reverseGeocode(lat, lon) {
+    try {
+        const data = openWeatherGet("/geo/1.0/reverse?limit=1&lat=" + lat + "&lon=" + lon);
+        if (data && data.length > 0) return data[0].district || data[0].name || "";
+    } catch (_) {}
+    return "";
+}
+
+function condition(w) {
+    const first = (w && w[0]) || {};
+    return { main: first.main || "", description: first.description || "", icon: first.icon || "" };
+}
+
+/**
+ * OneCall 3.0 response -> the shape the app renders (same as the old
+ * client-side WeatherService.fetchWeatherData output), plus timezone.
+ */
+function shapeOneCall(data, cityName) {
+    const c = data.current;
+    const current = c
+        ? {
+              name: cityName,
+              main: { temp: c.temp, feels_like: c.feels_like, humidity: c.humidity, pressure: c.pressure },
+              weather: [condition(c.weather)],
+              wind: { speed: c.wind_speed, deg: c.wind_deg },
+              dt: c.dt,
+              dt_txt: new Date(c.dt * 1000).toISOString(),
+          }
+        : null;
+
+    const hourlyRaw = data.hourly || [];
+    const forecast = hourlyRaw.slice(0, 40).map((h) => ({
+        dt: h.dt,
+        dt_txt: new Date(h.dt * 1000).toISOString(),
+        main: {
+            temp: h.temp,
+            feels_like: h.feels_like,
+            humidity: h.humidity,
+            pressure: h.pressure,
+            temp_min: h.temp,
+            temp_max: h.temp,
+        },
+        weather: [condition(h.weather)],
+        wind: { speed: h.wind_speed, deg: h.wind_deg },
+    }));
+
+    const hourly = hourlyRaw.slice(0, 25).map((h) => ({
+        dt: h.dt,
+        temp: h.temp,
+        feels_like: h.feels_like,
+        humidity: h.humidity,
+        pressure: h.pressure,
+        weather: [condition(h.weather)],
+        wind_speed: h.wind_speed,
+        wind_deg: h.wind_deg,
+        pop: h.pop || 0,
+        uvi: h.uvi || 0,
+        visibility: h.visibility,
+        clouds: h.clouds,
+    }));
+
+    const daily = (data.daily || []).slice(0, 7).map((d) => ({
+        dt: d.dt,
+        temp: d.temp,
+        feels_like: d.feels_like,
+        humidity: d.humidity,
+        pressure: d.pressure,
+        weather: [condition(d.weather)],
+        wind_speed: d.wind_speed,
+        wind_deg: d.wind_deg,
+        pop: d.pop || 0,
+        uvi: d.uvi || 0,
+        clouds: d.clouds,
+    }));
+
     return {
-        condition: res.json.weather[0] ? res.json.weather[0].main : "",
-        icon: res.json.weather[0] ? res.json.weather[0].icon : "",
-        temp: res.json.main ? res.json.main.temp : 0,
+        current: current,
+        forecast: forecast,
+        hourly: hourly,
+        daily: daily,
+        cityName: cityName,
+        timezone: data.timezone || "",
     };
+}
+
+function findUserWeather(app, userId) {
+    try {
+        return app.findFirstRecordByFilter("user_weather", "user = {:user}", { user: userId });
+    } catch (_) {
+        return null;
+    }
+}
+
+/**
+ * Fetch fresh weather for a user, store the full forecast in user_weather and
+ * the current condition on the user record (which credits growth at the old
+ * weather via the users update hook). Returns the stored payload.
+ */
+function refreshUserWeather(app, user) {
+    const lat = user.getFloat("latitude");
+    const lon = user.getFloat("longitude");
+    if (!lat && !lon) return null;
+
+    let stored = findUserWeather(app, user.id);
+
+    // City: reuse unless they've moved ~2km since we last looked it up.
+    let city = stored ? stored.getString("city") : "";
+    const geoLat = stored ? stored.getFloat("geocoded_lat") : 0;
+    const geoLon = stored ? stored.getFloat("geocoded_lon") : 0;
+    const moved = Math.abs(geoLat - lat) > GEOCODE_MOVE_DEG || Math.abs(geoLon - lon) > GEOCODE_MOVE_DEG;
+    let geocoded = false;
+    if (!city || moved) {
+        city = reverseGeocode(lat, lon) || city || "Unknown";
+        geocoded = true;
+    }
+
+    const raw = openWeatherGet(
+        "/data/3.0/onecall?units=imperial&exclude=minutely,alerts&lat=" + lat + "&lon=" + lon
+    );
+    const payload = shapeOneCall(raw, city);
+    const now = new Date().toISOString();
+
+    if (!stored) {
+        stored = new Record(app.findCollectionByNameOrId("user_weather"));
+        stored.set("user", user.id);
+    }
+    stored.set("data", payload);
+    stored.set("city", city);
+    stored.set("latitude", lat);
+    stored.set("longitude", lon);
+    stored.set("fetched_at", now);
+    if (geocoded) {
+        stored.set("geocoded_lat", lat);
+        stored.set("geocoded_lon", lon);
+    }
+    app.save(stored);
+
+    if (payload.current) {
+        user.set("weather_condition", payload.current.weather[0].main);
+        user.set("weather_icon", payload.current.weather[0].icon);
+        user.set("weather_temp", payload.current.main.temp);
+    }
+    user.set("weather_updated_at", now);
+    user.set("city_name", city);
+    app.save(user);
+
+    payload.fetchedAt = now;
+    return payload;
+}
+
+function storedPayload(record) {
+    if (!record) return null;
+    let data = null;
+    try {
+        data = JSON.parse(record.getString("data") || "null");
+    } catch (_) {}
+    if (!data) return null;
+    data.fetchedAt = record.getString("fetched_at");
+    data.cityName = data.cityName || record.getString("city");
+    return data;
+}
+
+function isStale(record) {
+    if (!record) return true;
+    const at = parseDate(record.getString("fetched_at"));
+    return !at || Date.now() - at.getTime() > WEATHER_STALE_MS;
 }
 
 module.exports = {
@@ -229,5 +398,8 @@ module.exports = {
     xpToNextLevel: xpToNextLevel,
     awardXP: awardXP,
     logActivity: logActivity,
-    fetchCurrentWeather: fetchCurrentWeather,
+    refreshUserWeather: refreshUserWeather,
+    findUserWeather: findUserWeather,
+    storedPayload: storedPayload,
+    isStale: isStale,
 };

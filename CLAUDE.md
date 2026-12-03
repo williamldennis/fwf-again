@@ -51,7 +51,7 @@ npm run lint          # Run ESLint
 - `/src/__tests__/` - Test suite with comprehensive mocks
 
 ### Core Services
-- **WeatherService**: Weather data fetching, caching (30-min), and processing via OpenWeather API
+- **WeatherService**: Thin client for the server's weather routes. The app never calls OpenWeather; the server fetches OneCall (every 30 min per user, or when they move ~1km) and stores it in `user_weather`
 - **PlantService**: Plant lifecycle management (planting, growing, harvesting)
 - **ContactsService**: Phone contacts integration and friend matching
 - **SelfieService**: Camera and photo filter functionality
@@ -67,6 +67,7 @@ PocketBase admin: Configure at your EXPO_PUBLIC_POCKETBASE_URL.
 ### Server logic (PocketBase hooks)
 `pb_hooks/fwf_garden.pb.js` (shared rules in `pb_hooks/lib/fwf.js`) owns the game rules that must be atomic or run without the app open:
 - **Weather-driven growth**: `planted_plants.growth_hours` is banked growth as of `growth_updated_at`. It is credited at the garden owner's weather whenever their `weather_condition` changes and by a 15-minute cron, which also refreshes stale weather (needs `OPENWEATHER_API_KEY` on the server) and marks plants mature. The app draws growth as banked hours + time since sync × the owner's current weather bonus (`GrowthService.getGrowthHours`). Keep `lib/fwf.js` and `growthService.ts`/`xpService.ts` rules in step.
+- **Weather**: `POST /api/fwf/location` (report location, get own weather + forecast) and `GET /api/fwf/weather?users=` (stored forecasts for self/friends). `OPENWEATHER_BASE_URL` overrides the API host for local testing.
 - **Routes** (`fwfApi()` in `src/utils/pocketbase.ts`): `POST /api/fwf/plant`, `/harvest`, `/xp`, `/contacts`, `GET /api/fwf/friends`. Use these instead of read-modify-write on points/XP from the client.
 - Always filter queries on the server with `pb.filter(...)`; never fetch a whole collection and filter in JS.
 

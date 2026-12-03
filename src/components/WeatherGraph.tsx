@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useMemo } from "react";
 import { View, Text, StyleSheet, Dimensions, Image } from "react-native";
 import Svg, {
     Path,
@@ -12,15 +12,14 @@ import Svg, {
     ClipPath,
     Rect,
 } from "react-native-svg";
-import { Coordinates, HourlyForecast, HourlyForGraph, WeatherService } from "../services/weatherService";
-// @ts-ignore
-import tzlookup from "tz-lookup";
+import { HourlyForecast, HourlyForGraph } from "../services/weatherService";
 import { DateTime } from "luxon";
 
 interface WeatherGraphProps {
     hourlyForecast: HourlyForecast[];
     hourlyForGraph: HourlyForGraph[];
-    city: string;
+    /** IANA timezone of the location; defaults to the device's */
+    timezone?: string;
     width?: number;
     height?: number;
 }
@@ -36,43 +35,13 @@ const PADDING_BOTTOM = 25;
 const WeatherGraph: React.FC<WeatherGraphProps> = ({
     hourlyForecast,
     hourlyForGraph,
-    city,
+    timezone: timezoneProp,
     width = GRAPH_WIDTH,
     height = GRAPH_HEIGHT,
 }) => {
-    const [timezone, setTimezone] = React.useState<string>("America/New_York");
-
-    useEffect(() => {
-        const getTimeZone = async () => {
-            if (!hourlyForecast || hourlyForecast.length === 0) return null;
-            if (!hourlyForGraph || hourlyForGraph.length === 0) return null;
-
-            let coordinates: Coordinates | null = null;
-            const cachedCoordsResult = await WeatherService.getCachedCoordsFromCity(city);
-
-            if (!cachedCoordsResult.success || !cachedCoordsResult.coordinates) {
-                const coordsResult = await WeatherService.getCoordsFromCity(city);
-                if (!coordsResult) {
-                    setTimezone("America/New_York");
-                    return;
-                }
-                if (coordsResult?.latitude && coordsResult?.longitude) {
-                    coordinates = {
-                        latitude: coordsResult.latitude,
-                        longitude: coordsResult.longitude,
-                    };
-                    await WeatherService.saveCityCoords(coordsResult.latitude, coordsResult.longitude, city);
-                }
-            } else {
-                coordinates = cachedCoordsResult.coordinates;
-            }
-
-            const { latitude, longitude } = coordinates || { latitude: 40.7152, longitude: -73.9467 };
-            const tz = tzlookup(latitude, longitude);
-            setTimezone(tz);
-        };
-        getTimeZone();
-    }, [city]);
+    // The server sends the location's timezone with the forecast, so no
+    // city -> coordinates -> timezone lookups here.
+    const timezone = timezoneProp || DateTime.local().zoneName || "America/New_York";
 
     const chartData = useMemo(() => {
         if (!hourlyForGraph || hourlyForGraph.length === 0) return null;

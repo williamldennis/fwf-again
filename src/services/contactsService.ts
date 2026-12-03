@@ -1,7 +1,6 @@
 import * as Contacts from "expo-contacts";
 import { parsePhoneNumberFromString, CountryCode } from "libphonenumber-js";
 import { pb, getSelfieUrls, fwfApi } from "../utils/pocketbase";
-import { WeatherService } from "./weatherService";
 
 export interface Contact {
     contact_phone: string;
@@ -154,21 +153,7 @@ export class ContactsService {
             city_name: f.city_name || "",
         }));
 
-        // Friends whose app hasn't saved a city yet: look it up from the shared
-        // city cache, in parallel.
-        await Promise.all(
-            friends
-                .filter((f) => !f.city_name && f.latitude && f.longitude)
-                .map(async (f) => {
-                    try {
-                        const cached = await WeatherService.getCachedCityFromCoords(f.latitude, f.longitude);
-                        f.city_name = cached.success && cached.city ? cached.city : "Unknown";
-                    } catch {
-                        f.city_name = "Unknown";
-                    }
-                })
-        );
-
+        // city_name is filled in by the server's weather refresh.
         return friends.map((f) => ({ ...f, city_name: f.city_name || "Unknown" }));
     }
 }
