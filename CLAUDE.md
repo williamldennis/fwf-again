@@ -64,6 +64,12 @@ Collections: users, user_plants, plants, contacts, harvests, user_selfies, weath
 
 PocketBase admin: Configure at your EXPO_PUBLIC_POCKETBASE_URL.
 
+### Server logic (PocketBase hooks)
+`pb_hooks/fwf_garden.pb.js` (shared rules in `pb_hooks/lib/fwf.js`) owns the game rules that must be atomic or run without the app open:
+- **Weather-driven growth**: `planted_plants.growth_hours` is banked growth as of `growth_updated_at`. It is credited at the garden owner's weather whenever their `weather_condition` changes and by a 15-minute cron, which also refreshes stale weather (needs `OPENWEATHER_API_KEY` on the server) and marks plants mature. The app draws growth as banked hours + time since sync × the owner's current weather bonus (`GrowthService.getGrowthHours`). Keep `lib/fwf.js` and `growthService.ts`/`xpService.ts` rules in step.
+- **Routes** (`fwfApi()` in `src/utils/pocketbase.ts`): `POST /api/fwf/plant`, `/harvest`, `/xp`, `/contacts`, `GET /api/fwf/friends`. Use these instead of read-modify-write on points/XP from the client.
+- Always filter queries on the server with `pb.filter(...)`; never fetch a whole collection and filter in JS.
+
 ### Testing Approach
 - Jest with Expo preset
 - Comprehensive mocks in `jest.setup.js` for all Expo modules and external dependencies

@@ -1,5 +1,7 @@
 import React, { useState } from "react";
-import { View, Text, Image, ScrollView, Dimensions, TouchableOpacity } from "react-native";
+import { View, Text, ScrollView, Dimensions, TouchableOpacity } from "react-native";
+// expo-image keeps a memory + disk cache, so selfies don't re-download on every launch.
+import { Image } from "expo-image";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import LottieView from "lottie-react-native";
 import GardenArea from "./GardenArea";
@@ -352,12 +354,13 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                     if (selfieUrl && typeof selfieUrl === 'string') {
                                         return (
                                             <Image
+                                                cachePolicy="memory-disk"
+                                                transition={150}
                                                 source={{ uri: selfieUrl }}
                                                 style={{
                                                     width: 100,
                                                     height: 100,
                                                     borderRadius: 50,
-                                                    resizeMode: "cover",
                                                     backgroundColor: "#eee",
                                                     marginBottom: 60,
                                                     marginTop: 30,
@@ -529,6 +532,8 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                                 </Text>
                                                 {getWeatherIcon(hour.weather) ? (
                                                     <Image
+                                                        cachePolicy="memory-disk"
+                                                        transition={150}
                                                         source={{
                                                             uri: getWeatherIcon(
                                                                 hour.weather
@@ -539,7 +544,7 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                                             height: 40,
                                                             marginBottom: 8,
                                                         }}
-                                                        resizeMode="contain"
+                                                        contentFit="contain"
                                                         onError={() => {
                                                             if (__DEV__) {
                                                                 console.log('Failed to load weather icon');
@@ -668,6 +673,8 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                     >
                                         {getWeatherIcon(day.weather) ? (
                                             <Image
+                                                cachePolicy="memory-disk"
+                                                transition={150}
                                                 source={{
                                                     uri: getWeatherIcon(
                                                         day.weather
@@ -677,7 +684,7 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                                     width: 50,
                                                     height: 50,
                                                 }}
-                                                resizeMode="contain"
+                                                contentFit="contain"
                                                 onError={() => {
                                                     if (__DEV__) {
                                                         console.log('Failed to load weather icon');

@@ -3,11 +3,12 @@ import {
     View,
     Text,
     ActivityIndicator,
-    Image,
     Dimensions,
     TouchableOpacity,
     ScrollView,
 } from "react-native";
+// expo-image keeps a memory + disk cache, so selfies don't re-download on every launch.
+import { Image } from "expo-image";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import LottieView from "lottie-react-native";
@@ -271,6 +272,8 @@ export const UserCard: React.FC<UserCardProps> = ({
                         }}
                     >
                         <Image
+                            cachePolicy="memory-disk"
+                            transition={150}
                             source={{
                                 uri:
                                     (selfieUrls &&
@@ -290,7 +293,6 @@ export const UserCard: React.FC<UserCardProps> = ({
                                 width: 100,
                                 height: 100,
                                 borderRadius: 50,
-                                resizeMode: "cover",
                                 backgroundColor: "#eee",
                                 marginTop: 150, // space for Lottie
                                 marginBottom: 60,
@@ -415,6 +417,8 @@ export const UserCard: React.FC<UserCardProps> = ({
                                                         : formatTime(hour.dt)}
                                                 </Text>
                                                 <Image
+                                                    cachePolicy="memory-disk"
+                                                    transition={150}
                                                     source={{
                                                         uri: getWeatherIcon(
                                                             hour.weather
@@ -425,7 +429,7 @@ export const UserCard: React.FC<UserCardProps> = ({
                                                         height: 40,
                                                         marginBottom: 8,
                                                     }}
-                                                    resizeMode="contain"
+                                                    contentFit="contain"
                                                 />
                                                 <Text
                                                     style={{
@@ -539,6 +543,8 @@ export const UserCard: React.FC<UserCardProps> = ({
                                         }}
                                     >
                                         <Image
+                                            cachePolicy="memory-disk"
+                                            transition={150}
                                             source={{
                                                 uri: getWeatherIcon(
                                                     day.weather
@@ -548,7 +554,7 @@ export const UserCard: React.FC<UserCardProps> = ({
                                                 width: 50,
                                                 height: 50,
                                             }}
-                                            resizeMode="contain"
+                                            contentFit="contain"
                                         />
                                     </View>
                                     <View style={{ alignItems: "flex-end" }}>

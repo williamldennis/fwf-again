@@ -195,17 +195,23 @@ function logActivity(app, fields) {
 function fetchCurrentWeather(lat, lon) {
     const key = $os.getenv("OPENWEATHER_API_KEY");
     if (!key) return null;
-    const res = $http.send({
-        url:
-            "https://api.openweathermap.org/data/2.5/weather?units=imperial&lat=" +
-            lat +
-            "&lon=" +
-            lon +
-            "&appid=" +
-            key,
-        method: "GET",
-        timeout: 10,
-    });
+    let res;
+    try {
+        res = $http.send({
+            url:
+                "https://api.openweathermap.org/data/2.5/weather?units=imperial&lat=" +
+                lat +
+                "&lon=" +
+                lon +
+                "&appid=" +
+                key,
+            method: "GET",
+            timeout: 10,
+        });
+    } catch (err) {
+        // Don't let the request URL (which carries the API key) reach the logs.
+        throw new Error("OpenWeather request failed: " + String(err).split(key).join("***"));
+    }
     if (res.statusCode !== 200 || !res.json || !res.json.weather) return null;
     return {
         condition: res.json.weather[0] ? res.json.weather[0].main : "",
