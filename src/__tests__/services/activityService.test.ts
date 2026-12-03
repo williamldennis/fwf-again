@@ -1,237 +1,80 @@
 import { ActivityService } from '../../services/activityService';
-import { supabase } from '../../utils/supabase';
+import { pb } from '../../utils/pocketbase';
 
-// Mock Supabase
-jest.mock('../../utils/supabase', () => ({
-  supabase: {
-    rpc: jest.fn(),
-    from: jest.fn(),
-    channel: jest.fn(() => ({
-      on: jest.fn(() => ({
-        on: jest.fn(() => ({
-          subscribe: jest.fn(),
-        })),
-      })),
-      unsubscribe: jest.fn(),
-    })),
-  },
-}));
+const activities = () => pb.collection('garden_activities') as any;
 
 describe('ActivityService', () => {
-  const mockSupabase = supabase as jest.Mocked<typeof supabase>;
+  it('gets the newest activity by someone else as one server-filtered row', async () => {
+    activities().getList.mockResolvedValue({ items: [{ id: 'a1', created: '2026-12-03 10:00:00Z' }] });
 
-  beforeEach(() => {
-    jest.clearAllMocks();
+    const ts = await ActivityService.getLatestActivityTimestamp('me');
+
+    expect(ts).toBe('2026-12-03 10:00:00Z');
+    const [page, perPage, options] = activities().getList.mock.calls[0];
+    expect([page, perPage]).toEqual([1, 1]);
+    expect(options.filter).toBe("garden_owner = 'me' && actor != 'me'");
+    expect(options.sort).toBe('-created');
   });
 
-  describe('logActivity', () => {
-    it('should log activity successfully', async () => {
-      const mockRpcResponse = { data: true, error: null } as any;
-      mockSupabase.rpc.mockResolvedValue(mockRpcResponse);
-
-      const result = await ActivityService.logActivity(
-        'garden-owner-id',
-        'actor-id',
-        'planted',
-        'plant-id',
-        'Sunflower',
-        'John Doe',
-        'planted-plant-id'
-      );
-
-      expect(result).toBe(true);
-      expect(mockSupabase.rpc).toHaveBeenCalledWith('log_garden_activity', {
-        p_garden_owner_id: 'garden-owner-id',
-        p_actor_id: 'actor-id',
-        p_activity_type: 'planted',
-        p_plant_id: 'plant-id',
-        p_plant_name: 'Sunflower',
-        p_actor_name: 'John Doe',
-        p_planted_plant_id: 'planted-plant-id',
-      });
-    });
-
-    it('should handle errors gracefully', async () => {
-      const mockRpcResponse = { data: null, error: { message: 'Database error' } } as any;
-      mockSupabase.rpc.mockResolvedValue(mockRpcResponse);
-
-      const result = await ActivityService.logActivity(
-        'garden-owner-id',
-        'actor-id',
-        'planted',
-        'plant-id',
-        'Sunflower',
-        'John Doe'
-      );
-
-      expect(result).toBe(false);
-    });
+  it('returns null when nobody else has done anything', async () => {
+    activities().getList.mockResolvedValue({ items: [] });
+    expect(await ActivityService.getLatestActivityTimestamp('me')).toBeNull();
   });
 
-  describe('getGardenActivities', () => {
-    it('should fetch activities successfully', async () => {
-      const mockActivities = [
+  it('pages the activity log on the server with owner names from expand', async () => {
+    activities().getList.mockResolvedValue({
+      items: [
         {
-          id: 'activity-1',
-          garden_owner_id: 'garden-owner-id',
-          actor_id: 'actor-id',
+          id: 'a1',
+          garden_owner: 'friend',
+          actor: 'me',
           activity_type: 'planted',
-          plant_id: 'plant-id',
-          plant_name: 'Sunflower',
-          actor_name: 'John Doe',
-          created_at: '2024-01-01T00:00:00Z',
+          plant: 'rose',
+          plant_name: 'Rose',
+          actor_name: 'Me',
+          created: '2026-12-03 10:00:00Z',
+          expand: { garden_owner: { id: 'friend', collectionId: 'users', full_name: 'Bob', selfie_cloudy: 'b.jpg' } },
         },
-      ];
-
-      const mockActivitiesResponse = {
-        data: mockActivities,
-        error: null,
-        count: 1,
-      };
-
-      const mockProfilesResponse = {
-        data: [
-          {
-            id: 'garden-owner-id',
-            full_name: 'Garden Owner',
-          },
-        ],
-        error: null,
-      };
-
-      // Mock the activities query
-      const mockFromActivities = {
-        select: jest.fn().mockReturnValue({
-          or: jest.fn().mockReturnValue({
-            order: jest.fn().mockReturnValue({
-              range: jest.fn().mockResolvedValue(mockActivitiesResponse),
-            }),
-          }),
-        }),
-      };
-
-      // Mock the profiles query
-      const mockFromProfiles = {
-        select: jest.fn().mockReturnValue({
-          in: jest.fn().mockResolvedValue(mockProfilesResponse),
-        }),
-      };
-
-      mockSupabase.from
-        .mockReturnValueOnce(mockFromActivities as any)
-        .mockReturnValueOnce(mockFromProfiles as any);
-
-      const result = await ActivityService.getGardenActivities('garden-owner-id');
-
-      expect(result.success).toBe(true);
-      expect(result.activities).toEqual([
-        {
-          ...mockActivities[0],
-          garden_owner_name: 'Garden Owner',
-        },
-      ]);
-      expect(result.hasMore).toBe(false);
+      ],
+      totalPages: 3,
     });
 
-    it('should handle pagination correctly', async () => {
-      const mockActivities = [
-        {
-          id: 'activity-1',
-          garden_owner_id: 'garden-owner-id',
-          actor_id: 'actor-id',
-          activity_type: 'planted',
-          plant_id: 'plant-id',
-          plant_name: 'Sunflower',
-          actor_name: 'John Doe',
-          created_at: '2024-01-01T00:00:00Z',
-        },
-      ];
+    const result = await ActivityService.getGardenActivities('me', 1, 20);
 
-      const mockActivitiesResponse = {
-        data: mockActivities,
-        error: null,
-        count: 50,
-      };
-
-      const mockProfilesResponse = {
-        data: [
-          {
-            id: 'garden-owner-id',
-            full_name: 'Garden Owner',
-          },
-        ],
-        error: null,
-      };
-
-      // Mock the activities query
-      const mockFromActivities = {
-        select: jest.fn().mockReturnValue({
-          or: jest.fn().mockReturnValue({
-            order: jest.fn().mockReturnValue({
-              range: jest.fn().mockResolvedValue(mockActivitiesResponse),
-            }),
-          }),
-        }),
-      };
-
-      // Mock the profiles query
-      const mockFromProfiles = {
-        select: jest.fn().mockReturnValue({
-          in: jest.fn().mockResolvedValue(mockProfilesResponse),
-        }),
-      };
-
-      mockSupabase.from
-        .mockReturnValueOnce(mockFromActivities as any)
-        .mockReturnValueOnce(mockFromProfiles as any);
-
-      const result = await ActivityService.getGardenActivities('garden-owner-id', 0, 25);
-
-      expect(result.success).toBe(true);
-      expect(result.hasMore).toBe(true);
-    });
-
-    it('should handle errors gracefully', async () => {
-      const mockActivitiesResponse = {
-        data: null,
-        error: { message: 'Database error' },
-        count: null,
-      };
-
-      // Mock the activities query to return an error
-      const mockFromActivities = {
-        select: jest.fn().mockReturnValue({
-          or: jest.fn().mockReturnValue({
-            order: jest.fn().mockReturnValue({
-              range: jest.fn().mockResolvedValue(mockActivitiesResponse),
-            }),
-          }),
-        }),
-      };
-
-      mockSupabase.from.mockReturnValue(mockFromActivities as any);
-
-      const result = await ActivityService.getGardenActivities('garden-owner-id');
-
-      expect(result.success).toBe(false);
-      expect(result.error).toBe('Database error');
-    });
+    const [page, perPage, options] = activities().getList.mock.calls[0];
+    expect([page, perPage]).toEqual([2, 20]);
+    expect(options.filter).toBe("garden_owner = 'me' || actor = 'me'");
+    expect(options.expand).toBe('garden_owner');
+    expect(result.success).toBe(true);
+    expect(result.hasMore).toBe(true);
+    expect(result.activities?.[0]).toMatchObject({ garden_owner_name: 'Bob', plant_name: 'Rose' });
+    expect(result.activities?.[0].garden_owner_selfie).toContain('/friend/b.jpg');
   });
 
-  describe('subscribeToActivities', () => {
-    it('should subscribe to activities', () => {
-      const mockOnActivity = jest.fn();
-      ActivityService.subscribeToActivities('garden-owner-id', mockOnActivity);
+  it('subscriptions are filtered on the server and removed one at a time', async () => {
+    const original = (globalThis as any).EventSource;
+    (globalThis as any).EventSource = function () {};
+    try {
+      const unsubscribeFn = jest.fn().mockResolvedValue(undefined);
+      activities().subscribe.mockResolvedValue(unsubscribeFn);
 
-      expect(mockSupabase.channel).toHaveBeenCalledWith('garden_activities_garden-owner-id');
-    });
-  });
+      const onActivity = jest.fn();
+      const sub = ActivityService.subscribeToActivities('me', onActivity);
+      await Promise.resolve();
 
-  describe('unsubscribeFromActivities', () => {
-    it('should unsubscribe from activities', () => {
-      ActivityService.unsubscribeFromActivities('garden-owner-id');
+      const [topic, callback, options] = activities().subscribe.mock.calls[0];
+      expect(topic).toBe('*');
+      expect(options.filter).toBe("garden_owner = 'me' || actor = 'me'");
 
-      expect(mockSupabase.channel).toHaveBeenCalledWith('garden_activities_garden-owner-id');
-    });
+      callback({ action: 'create', record: { id: 'a9', garden_owner: 'me', actor: 'bob', activity_type: 'harvested' } });
+      callback({ action: 'update', record: { id: 'a9' } });
+      expect(onActivity).toHaveBeenCalledTimes(1);
+
+      sub.unsubscribe();
+      expect(unsubscribeFn).toHaveBeenCalled();
+      expect(activities().unsubscribe).not.toHaveBeenCalled(); // never tears down other screens' subscriptions
+    } finally {
+      (globalThis as any).EventSource = original;
+    }
   });
 });

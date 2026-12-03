@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: App (lint, types, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - name: Lint (errors fail, warnings don't)
+        run: npx expo lint
+      - name: Type check
+        run: npm run typecheck
+      - name: Tests
+        run: npx jest --ci
+
+  server:
+    name: Server (PocketBase hooks + migrations)
+    runs-on: ubuntu-latest
+    env:
+      POCKETBASE_VERSION: 0.34.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check hooks and migrations
+        run: node scripts/check-server-hooks.mjs
+      - name: Boot PocketBase with the hooks and migrations
+        run: |
+          curl -sSL -o pb.zip "https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"
+          unzip -q pb.zip pocketbase
+          ./pocketbase serve --http=127.0.0.1:8090 --dir=./pb_data \
+            --hooksDir=./pb_hooks --migrationsDir=./pb_migrations > pb.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:8090/api/health && break
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:8090/api/health
+          # Custom routes are registered and require auth
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8090/api/fwf/friends)" = "401"
+          if grep -iE "error|panic" pb.log; then cat pb.log; exit 1; fi

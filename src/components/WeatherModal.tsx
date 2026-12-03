@@ -144,7 +144,7 @@ const WeatherModal: React.FC<WeatherModalProps> = ({
                     {hourlyForecast.length > 0 && (
                         <View style={styles.forecastSection}>
                             <Text style={styles.forecastSectionTitle}>
-                                Today's Forecast
+                                Today&apos;s Forecast
                             </Text>
                             <WeatherGraph hourlyForecast={hourlyForecast} hourlyForGraph={hourlyForGraph} timezone={timezone} />
                         </View>

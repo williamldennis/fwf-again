@@ -373,7 +373,7 @@ export const UserCard: React.FC<UserCardProps> = ({
                                         marginBottom: 16,
                                     }}
                                 >
-                                    Today's Hourly Forecast
+                                    Today&apos;s Hourly Forecast
                                 </Text>
                             <GestureDetector gesture={Gesture.Native()}>
                                 <ScrollView

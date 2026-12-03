@@ -72,16 +72,16 @@ PocketBase admin: Configure at your EXPO_PUBLIC_POCKETBASE_URL.
 - Always filter queries on the server with `pb.filter(...)`; never fetch a whole collection and filter in JS.
 
 ### Testing Approach
-- Jest with Expo preset
-- Comprehensive mocks in `jest.setup.js` for all Expo modules and external dependencies
-- Service tests focus on business logic with mocked dependencies
-- Integration tests simulate complete user flows
+- Jest with Expo preset; `npm test`. CI (`.github/workflows/ci.yml`) runs lint (errors fail), `npm run typecheck`, Jest, a syntax check of `pb_hooks`/`pb_migrations`, and boots PocketBase with them.
+- PocketBase is mocked by `test/mocks/pocketbase.js`: `pb.collection(name)` returns the same mock per collection, so tests set return values and assert on the filters sent. `pb.filter` substitutes params like the SDK.
+- `src/__tests__/server/fwfRulesParity.test.ts` loads `pb_hooks/lib/fwf.js` and checks the server's weather bonus, levels and growth match the app's. Update both sides together.
+- Hook tests use `renderHook` from `@testing-library/react-native`.
 
 ### Important Notes
 - Always check existing patterns before adding new code
 - Use existing components and utilities rather than creating duplicates
 - Follow TypeScript strict mode requirements
-- Maintain test coverage above thresholds
+- Keep CI green: lint errors, type errors and failing tests block merges
 - Never commit sensitive information (API keys, tokens)
 
 ## iOS Widgets (Future Feature)

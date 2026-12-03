@@ -1,115 +1,54 @@
-// @jest-environment jsdom
-import { renderHook, act, waitFor } from '@testing-library/react';
-import useGardenData from '../../hooks/useGardenData';
-import { supabase } from '../../utils/supabase';
-import { GardenService } from '../../services/gardenService';
+import { renderHook, act, waitFor } from '@testing-library/react-native';
+import { useGardenData } from '../../hooks/useGardenData';
+import { pb } from '../../utils/pocketbase';
 
-jest.mock('../../utils/supabase');
-jest.mock('../../services/gardenService');
-
-const mockUserId = 'user-123';
-const mockFriends = [
-  { id: 'friend-1' },
-  { id: 'friend-2' },
-];
-const mockPlantedPlantsBatch = {
-  'user-123': [{ id: 'plant-1', name: 'Fern' }],
-  'friend-1': [{ id: 'plant-2', name: 'Cactus' }],
-  'friend-2': [{ id: 'plant-3', name: 'Sunflower' }],
-};
-const mockSingleGarden = [{ id: 'plant-2', name: 'Cactus' }];
+const planted = () => pb.collection('planted_plants') as any;
 
 describe('useGardenData', () => {
   beforeEach(() => {
-    jest.clearAllMocks();
-    (GardenService.fetchAllPlantedPlantsBatch as jest.Mock).mockResolvedValue(mockPlantedPlantsBatch);
-    (GardenService.fetchPlantedPlants as jest.Mock).mockResolvedValue(mockSingleGarden);
-    (GardenService.updatePlantGrowth as jest.Mock).mockResolvedValue(undefined);
-    (supabase.channel as jest.Mock).mockReturnValue({
-      on: jest.fn().mockReturnThis(),
-      subscribe: jest.fn(),
-    });
-    (supabase.removeChannel as jest.Mock).mockImplementation(() => {});
-  });
-
-  it('should fetch all gardens on mount', async () => {
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
-    expect(result.current.loading).toBe(true);
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.plantedPlants).toEqual(mockPlantedPlantsBatch);
-    expect(result.current.error).toBeNull();
-    expect(GardenService.fetchAllPlantedPlantsBatch).toHaveBeenCalledWith([
-      mockUserId,
-      ...mockFriends.map(f => f.id),
+    planted().getFullList.mockResolvedValue([
+      { id: 'p1', garden_owner: 'me', expand: { plant: { id: 'rose' } } },
+      { id: 'p2', garden_owner: 'bob' },
     ]);
   });
 
-  it('should update a single garden', async () => {
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
+  it('loads all gardens in one request', async () => {
+    const { result } = renderHook(() => useGardenData('me', [{ id: 'bob' }]));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.updateSingleGarden('friend-1');
+    expect(planted().getFullList).toHaveBeenCalledTimes(1);
+    expect(result.current.plantedPlants.me).toHaveLength(1);
+    expect(result.current.plantedPlants.bob).toHaveLength(1);
+  });
+
+  it("doesn't refetch when friends' details change, only when the set of friends does", async () => {
+    const { result, rerender } = renderHook((props: { friends: any[] }) => useGardenData('me', props.friends), {
+      initialProps: { friends: [{ id: 'bob', weather_condition: 'Rain' }] as any[] },
     });
-    expect(GardenService.fetchPlantedPlants).toHaveBeenCalledWith('friend-1');
-    expect(result.current.plantedPlants['friend-1']).toEqual(mockSingleGarden);
-  });
-
-  it('should update all gardens', async () => {
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.updateAllGardens();
-    });
-    expect(GardenService.fetchAllPlantedPlantsBatch).toHaveBeenCalledTimes(2); // initial + update
-    expect(result.current.plantedPlants).toEqual(mockPlantedPlantsBatch);
+
+    rerender({ friends: [{ id: 'bob', weather_condition: 'Clear' }] }); // same friend, new weather
+    await act(async () => {});
+    expect(planted().getFullList).toHaveBeenCalledTimes(1);
+
+    rerender({ friends: [{ id: 'bob' }, { id: 'cat' }] }); // new friend
+    await waitFor(() => expect(planted().getFullList).toHaveBeenCalledTimes(2));
   });
 
-  it('should update growth and refresh gardens', async () => {
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
+  it('updates the screen locally after planting and harvesting', async () => {
+    const { result } = renderHook(() => useGardenData('me', []));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.updateGrowth();
-    });
-    expect(GardenService.updatePlantGrowth).toHaveBeenCalled();
-    expect(GardenService.fetchAllPlantedPlantsBatch).toHaveBeenCalledTimes(2);
-    expect(result.current.plantedPlants).toEqual(mockPlantedPlantsBatch);
-  });
 
-  it('should handle fetchAllGardens error', async () => {
-    (GardenService.fetchAllPlantedPlantsBatch as jest.Mock).mockRejectedValueOnce(new Error('Batch error'));
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error).toContain('Failed to fetch gardens: Batch error');
-  });
+    act(() => result.current.upsertPlant('me', { id: 'p9', garden_owner: 'me' }));
+    expect(result.current.plantedPlants.me.map((p: any) => p.id)).toEqual(['p9', 'p1']);
 
-  it('should handle updateSingleGarden error', async () => {
-    (GardenService.fetchPlantedPlants as jest.Mock).mockRejectedValueOnce(new Error('Single error'));
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.updateSingleGarden('friend-1');
-    });
-    expect(result.current.error).toContain('Failed to update garden: Single error');
-  });
+    // An update without the expanded plant keeps the one we already have
+    act(() => result.current.upsertPlant('me', { id: 'p1', garden_owner: 'me', growth_hours: 3 }));
+    const p1 = result.current.plantedPlants.me.find((p: any) => p.id === 'p1');
+    expect(p1.growth_hours).toBe(3);
+    expect(p1.expand.plant.id).toBe('rose');
 
-  it('should handle updateGrowth error', async () => {
-    (GardenService.updatePlantGrowth as jest.Mock).mockRejectedValueOnce(new Error('Growth error'));
-    const { result } = renderHook(() => useGardenData(mockUserId, mockFriends));
-    await waitFor(() => expect(result.current.loading).toBe(false));
-    await act(async () => {
-      await result.current.updateGrowth();
-    });
-    expect(result.current.error).toContain('Failed to update growth: Growth error');
+    act(() => result.current.removePlant('me', 'p9'));
+    expect(result.current.plantedPlants.me.map((p: any) => p.id)).toEqual(['p1']);
+    expect(planted().getFullList).toHaveBeenCalledTimes(1);
   });
-
-  it('should do nothing if userId is null', async () => {
-    const { result, unmount } = renderHook(() => useGardenData(null, mockFriends));
-    // loading should be false immediately
-    expect(result.current.loading).toBe(false);
-    expect(result.current.plantedPlants).toEqual({});
-    // unmount should NOT call removeChannel
-    const removeChannelMock = supabase.removeChannel as jest.Mock;
-    unmount();
-    expect(removeChannelMock).not.toHaveBeenCalled();
-  });
-}); 
+});

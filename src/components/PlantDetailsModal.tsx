@@ -515,7 +515,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                                         : weatherEffectPercent < 100
                                             ? "slows down"
                                             : "does not affect"}{" "}
-                                    this plant's growth by{" "}
+                                    this plant&apos;s growth by{" "}
                                     {weatherEffectPercent}%
                                 </Text>
                             </View>

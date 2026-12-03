@@ -77,7 +77,7 @@ export const PointsInfoModal: React.FC<PointsInfoModalProps> = ({
                                         Harvest Plants
                                     </Text>
                                     <Text style={styles.actionDescription}>
-                                        Harvest plants when they're fully grown
+                                        Harvest plants when they&apos;re fully grown
                                         to earn points
                                     </Text>
                                     <Text style={styles.actionReward}>
@@ -102,7 +102,7 @@ export const PointsInfoModal: React.FC<PointsInfoModalProps> = ({
                                         Plant Seeds
                                     </Text>
                                     <Text style={styles.actionDescription}>
-                                        Plant in your garden or friends' gardens
+                                        Plant in your garden or friends&apos; gardens
                                     </Text>
                                     <Text style={styles.actionCost}>
                                         Cost: 5-15 pts per seed

@@ -122,6 +122,15 @@ export const FriendCard: React.FC<FriendCardProps> = ({
 }) => {
     const [showWeatherModal, setShowWeatherModal] = useState(false);
 
+    // Fetch this friend's forecast when their card renders. (Hooks must run
+    // before any early return.)
+    React.useEffect(() => {
+        if (friend && friend.id) {
+            onFetchForecast(friend);
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [friend?.id, onFetchForecast]);
+
     // Validate friend data
     if (!friend || !friend.id) {
         if (__DEV__) {
@@ -129,13 +138,6 @@ export const FriendCard: React.FC<FriendCardProps> = ({
         }
         return null;
     }
-
-    // Trigger forecast fetch when component renders
-    React.useEffect(() => {
-        if (friend && friend.id) {
-            onFetchForecast(friend);
-        }
-    }, [friend.id, onFetchForecast]);
 
     // Debug logging only in development
     // if (__DEV__) {
@@ -496,7 +498,7 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                         marginBottom: 16,
                                     }}
                                 >
-                                    Today's Hourly Forecast
+                                    Today&apos;s Hourly Forecast
                                 </Text>
                             <GestureDetector gesture={Gesture.Native()}>
                                 <ScrollView

@@ -221,7 +221,7 @@ export const GardenProfileModal: React.FC<GardenProfileModalProps> = ({
                         <Text style={styles.expandedValue}>+20 XP</Text>
                     </View>
                     <View style={styles.expandedRow}>
-                        <Text style={styles.expandedLabel}>Plant in friend's garden</Text>
+                        <Text style={styles.expandedLabel}>Plant in friend&apos;s garden</Text>
                         <Text style={styles.expandedValue}>+25 XP</Text>
                     </View>
                     <View style={styles.expandedRow}>
