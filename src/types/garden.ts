@@ -11,7 +11,10 @@ export interface Plant {
   };
   image_path: string;
   harvest_points: number;
+  /** Legacy: planting is free since the XP-only change */
   planting_cost: number;
+  /** Level needed to plant it (1 = from the start) */
+  unlock_level?: number;
   created_at: string;
 }
 
@@ -79,6 +82,8 @@ export interface GardenAreaProps {
   onPlantPress: (slotIdx: number) => void;
   onPlantDetailsPress?: (plant: any, weatherCondition: string, potPosition?: SparklePosition) => void; // Optional callback for plant details with pot position
   isGardenFull: boolean;
+  /** Pots in this garden: 3, 4 from the owner's level 5, 5 from level 10 */
+  potCount?: number;
 }
 
 // Plant component props

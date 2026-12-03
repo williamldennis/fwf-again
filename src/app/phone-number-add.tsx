@@ -14,6 +14,8 @@ import { pb } from "../utils/pocketbase";
 import { router } from "expo-router";
 import PhoneInput, { PhoneInputProps } from "react-native-phone-number-input";
 import type { ComponentType } from "react";
+// Resolved by Metro to phone@3x.png
+// eslint-disable-next-line import/no-unresolved
 import phoneImg from "../../assets/images/phone.png";
 
 // Type assertion to fix the constructor signature issue
@@ -68,7 +70,7 @@ export default function PhoneNumberAdd() {
                 <Text style={styles.label}>Enter your phone number</Text>
                 <Text style={styles.subtext}>
                     {" "}
-                    We'll use this to connect you with friends.
+                    We&apos;ll use this to connect you with friends.
                 </Text>
                 {/* @ts-ignore - Library has incompatible constructor signature */}
                 <PhoneInput

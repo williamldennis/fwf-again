@@ -10,7 +10,7 @@
 //     owner's phone is closed.
 //   - Planting, harvesting, XP and contacts run in one transaction each, so
 //     two taps (or two friends) can't double-plant a pot, double-harvest a
-//     plant, or overwrite each other's points/XP.
+//     plant, or overwrite each other's XP.
 
 // ---------------------------------------------------------------------------
 // Weather changes: credit growth at the OLD weather up to the moment it changed
@@ -31,6 +31,35 @@ onRecordUpdate((e) => {
     }
 }, "users");
 
+// A phone's push token belongs to whoever signed in last on it. Without this,
+// signing out offline and into another account leaves both accounts on the same
+// token, so one person gets the other's garden notifications.
+onRecordUpdate((e) => {
+    const original = e.record.original();
+    const oldToken = original ? original.getString("push_token") : "";
+    const token = e.record.getString("push_token");
+
+    e.next();
+
+    if (!token || token === oldToken) return;
+    try {
+        const others = e.app.findRecordsByFilter(
+            "users",
+            "push_token = {:token} && id != {:id}",
+            "",
+            0,
+            0,
+            { token: token, id: e.record.id }
+        );
+        for (const other of others) {
+            other.set("push_token", "");
+            e.app.save(other);
+        }
+    } catch (err) {
+        e.app.logger().error("[fwf] clearing duplicate push token failed", "user", e.record.id, "error", String(err));
+    }
+}, "users");
+
 // New plants start their growth clock at planting time.
 onRecordCreate((e) => {
     if (!e.record.getString("growth_updated_at")) {
@@ -42,15 +71,23 @@ onRecordCreate((e) => {
 
 // ---------------------------------------------------------------------------
 // Every 15 minutes:
-//   1. Refresh weather that's older than 30 minutes (gardens with growing plants
-//      first), so gardens follow real weather and friend cards stay current even
-//      when their owner hasn't opened the app. Needs OPENWEATHER_API_KEY.
+//   1. Refresh weather + forecast older than 30 minutes for everyone with a
+//      location (gardens with growing plants first). The app never calls
+//      OpenWeather itself; it reads what's stored here. Needs OPENWEATHER_API_KEY.
 //   2. Credit growth for every growing plant and mark ready ones mature.
 // ---------------------------------------------------------------------------
 cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
     const fwf = require(`${__hooks}/lib/fwf.js`);
-    const MAX_WEATHER_FETCHES = 60; // ~5.8k calls/day max, inside OpenWeather's free tier
-    const staleBefore = new Date(Date.now() - 30 * 60 * 1000).toISOString().replace("T", " ");
+    // Cost dials (each refresh = one paid One Call request):
+    //   WEATHER_STALE_MINUTES  refresh weather older than this (default 30)
+    //   WEATHER_ACTIVE_DAYS    only refresh people whose app reported in within
+    //                          this many days, plus anyone with growing plants
+    //                          (default 0 = everyone with a location)
+    //   WEATHER_MAX_PER_RUN    hard cap per 15-minute run (default 1000)
+    const MAX_WEATHER_REFRESHES = Math.max(0, Number($os.getenv("WEATHER_MAX_PER_RUN")) || 1000);
+    const activeDays = Math.max(0, Number($os.getenv("WEATHER_ACTIVE_DAYS")) || 0);
+    const staleBefore = new Date(Date.now() - fwf.weatherStaleMs()).toISOString().replace("T", " ");
+    const activeSince = new Date(Date.now() - activeDays * 86400000).toISOString().replace("T", " ");
 
     // 1. Weather
     if ($os.getenv("OPENWEATHER_API_KEY")) {
@@ -60,30 +97,26 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
                 .db()
                 .newQuery(
                     `SELECT u.id FROM users u
+                       LEFT JOIN user_weather w ON w.user = u.id
                       WHERE (u.latitude != 0 OR u.longitude != 0)
-                        AND (u.weather_updated_at IS NULL OR u.weather_updated_at = '' OR u.weather_updated_at < {:staleBefore})
+                        AND (w.id IS NULL OR w.fetched_at IS NULL OR w.fetched_at = '' OR w.fetched_at < {:staleBefore})
+                        AND ({:activeDays} = 0
+                             OR w.last_seen_at >= {:activeSince}
+                             OR EXISTS (SELECT 1 FROM planted_plants p2
+                                         WHERE p2.garden_owner = u.id AND (p2.harvested_at IS NULL OR p2.harvested_at = '')))
                       ORDER BY EXISTS (
                                  SELECT 1 FROM planted_plants p
                                   WHERE p.garden_owner = u.id AND (p.harvested_at IS NULL OR p.harvested_at = '')
                                ) DESC,
-                               u.weather_updated_at ASC
-                      LIMIT ${MAX_WEATHER_FETCHES}`
+                               w.fetched_at ASC
+                      LIMIT ${MAX_WEATHER_REFRESHES}`
                 )
-                .bind({ staleBefore: staleBefore })
+                .bind({ staleBefore: staleBefore, activeDays: activeDays, activeSince: activeSince })
                 .all(stale);
 
             for (const row of stale) {
                 try {
-                    const user = $app.findRecordById("users", row.id);
-                    const w = fwf.fetchCurrentWeather(user.getFloat("latitude"), user.getFloat("longitude"));
-                    if (w && w.condition) {
-                        user.set("weather_condition", w.condition);
-                        user.set("weather_icon", w.icon);
-                        user.set("weather_temp", w.temp);
-                        user.set("weather_updated_at", new Date().toISOString());
-                        // Fires the users hook above, which credits growth at the old weather.
-                        $app.save(user);
-                    }
+                    fwf.refreshUserWeather($app, $app.findRecordById("users", row.id));
                 } catch (err) {
                     $app.logger().warn("[fwf] cron: weather refresh failed", "user", row.id, "error", String(err));
                 }
@@ -117,11 +150,20 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
             $app.logger().error("[fwf] cron: growth failed", "user", ownerId, "error", String(err));
         }
     }
+
+    // 3. "Ready to harvest" pushes for plants that just matured
+    try {
+        fwf.notifyReadyPlants($app);
+    } catch (err) {
+        $app.logger().error("[fwf] cron: ready notifications failed", "error", String(err));
+    }
 });
 
 // ---------------------------------------------------------------------------
 // POST /api/fwf/plant  { gardenOwnerId, slot, plantId }
-// Checks the pot, charges the planting cost and logs the activity atomically.
+// Planting is free. The plant must be unlocked at the planter's level, and the
+// pot must exist in the owner's garden (3, 4 at level 5, 5 at level 10) and be
+// empty. Checks, planting and the activity log run in one transaction.
 // ---------------------------------------------------------------------------
 routerAdd(
     "POST",
@@ -134,20 +176,29 @@ routerAdd(
         const plantId = String(body.plantId || "");
         const userId = e.auth.id;
 
-        if (!gardenOwnerId || !plantId || !isFinite(slot)) {
+        if (!gardenOwnerId || !plantId || !isFinite(slot) || slot < 0 || Math.floor(slot) !== slot) {
             throw new BadRequestError("gardenOwnerId, slot and plantId are required.");
+        }
+        if (!fwf.canTendGarden(e.app, userId, gardenOwnerId)) {
+            throw new ForbiddenError("You can only plant in your own or a friend's garden.");
         }
 
         let result = null;
         e.app.runInTransaction((txApp) => {
             const user = txApp.findRecordById("users", userId);
             const plant = txApp.findRecordById("plants", plantId);
-            const cost = plant.getInt("planting_cost");
-            const points = user.getInt("points");
-            if (points < cost) {
-                throw new BadRequestError("Not enough points to plant " + plant.getString("name") + ".", {
-                    code: "insufficient_points",
+            const owner = gardenOwnerId === userId ? user : txApp.findRecordById("users", gardenOwnerId);
+
+            const level = user.getInt("current_level") || 1;
+            const needed = fwf.unlockLevel(plant);
+            if (level < needed) {
+                throw new BadRequestError(plant.getString("name") + " unlocks at level " + needed + ".", {
+                    code: "plant_locked",
                 });
+            }
+
+            if (slot >= fwf.potsForLevel(owner.getInt("current_level"))) {
+                throw new BadRequestError("This pot isn't unlocked yet.", { code: "pot_locked" });
             }
 
             const occupied = txApp.findRecordsByFilter(
@@ -175,9 +226,6 @@ routerAdd(
             planted.set("growth_updated_at", now);
             txApp.save(planted);
 
-            user.set("points", points - cost);
-            txApp.save(user);
-
             fwf.logActivity(txApp, {
                 gardenOwner: gardenOwnerId,
                 actor: userId,
@@ -188,7 +236,7 @@ routerAdd(
                 actorName: user.getString("full_name") || "Unknown",
             });
 
-            result = { plantedPlant: planted, points: points - cost };
+            result = { plantedPlant: planted };
         });
 
         return e.json(200, result);
@@ -198,7 +246,7 @@ routerAdd(
 
 // ---------------------------------------------------------------------------
 // POST /api/fwf/harvest  { plantedPlantId }
-// Only one person can harvest a plant; points and the activity are atomic.
+// Only one person can harvest a plant; the XP award and the activity are atomic.
 // ---------------------------------------------------------------------------
 routerAdd(
     "POST",
@@ -222,6 +270,10 @@ routerAdd(
                 throw new BadRequestError("This plant has already been harvested.", { code: "already_harvested" });
             }
 
+            if (!fwf.canTendGarden(txApp, userId, planted.getString("garden_owner"))) {
+                throw new ForbiddenError("You can only harvest in your own or a friend's garden.");
+            }
+
             const plant = txApp.findRecordById("plants", planted.getString("plant"));
             const owner = txApp.findRecordById("users", planted.getString("garden_owner"));
             const growth = fwf.accumulateGrowth(planted, plant, owner.getString("weather_condition"), new Date());
@@ -235,11 +287,15 @@ routerAdd(
             planted.set("is_mature", true);
             txApp.save(planted);
 
-            const harvestPoints = plant.getInt("harvest_points") || 10;
+            // Harvesting pays XP (one number to follow), in the same transaction.
             const harvester = txApp.findRecordById("users", userId);
-            const points = harvester.getInt("points") + harvestPoints;
-            harvester.set("points", points);
-            txApp.save(harvester);
+            const amount = fwf.harvestXP(plant);
+            const xp = fwf.awardXP(txApp, userId, amount, "harvest_plant", "Harvested " + plant.getString("name"), {
+                plant_id: plant.id,
+                plant_name: plant.getString("name"),
+                garden_owner_id: planted.getString("garden_owner"),
+                weather_condition: owner.getString("weather_condition"),
+            });
 
             fwf.logActivity(txApp, {
                 gardenOwner: planted.getString("garden_owner"),
@@ -251,7 +307,7 @@ routerAdd(
                 actorName: harvester.getString("full_name") || "Unknown",
             });
 
-            result = { points: points, harvestPoints: harvestPoints, plantName: plant.getString("name") };
+            result = { harvestXP: amount, xp: xp, plantName: plant.getString("name") };
         });
 
         return e.json(200, result);
@@ -335,7 +391,6 @@ routerAdd(
                 weather_updated_at: "",
                 latitude: -0,
                 longitude: -0,
-                points: -0,
                 current_level: -0,
                 total_xp: -0,
                 selfie_sunny: "",
@@ -353,7 +408,7 @@ routerAdd(
                         COALESCE(u.city_name, '') AS city_name,
                         u.weather_temp, u.weather_condition, u.weather_icon,
                         COALESCE(u.weather_updated_at, '') AS weather_updated_at,
-                        u.latitude, u.longitude, u.points, u.current_level, u.total_xp,
+                        u.latitude, u.longitude, u.current_level, u.total_xp,
                         u.selfie_sunny, u.selfie_cloudy, u.selfie_rainy, u.selfie_snowy, u.selfie_thunderstorm
                    FROM user_contacts c
                    JOIN users u ON u.phone_number = c.contact_phone
@@ -411,6 +466,95 @@ routerAdd(
         });
 
         return e.json(200, { saved: Object.keys(byPhone).length });
+    },
+    $apis.requireAuth()
+);
+
+// ---------------------------------------------------------------------------
+// POST /api/fwf/location  { latitude, longitude }
+// The app reports where it is; we refresh weather if it's stale or the user
+// moved, and return their weather + forecast. This is the app's only weather call.
+// ---------------------------------------------------------------------------
+routerAdd(
+    "POST",
+    "/api/fwf/location",
+    (e) => {
+        const fwf = require(`${__hooks}/lib/fwf.js`);
+        const body = e.requestInfo().body || {};
+        const lat = Number(body.latitude);
+        const lon = Number(body.longitude);
+        if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+            throw new BadRequestError("latitude and longitude are required.");
+        }
+
+        const user = e.app.findRecordById("users", e.auth.id);
+        const MOVE_DEG = 0.01; // ~1km
+        const moved =
+            Math.abs(user.getFloat("latitude") - lat) > MOVE_DEG ||
+            Math.abs(user.getFloat("longitude") - lon) > MOVE_DEG;
+        if (moved) {
+            user.set("latitude", lat);
+            user.set("longitude", lon);
+            e.app.save(user);
+        }
+
+        let stored = fwf.findUserWeather(e.app, user.id);
+        if (stored) {
+            stored.set("last_seen_at", new Date().toISOString());
+            e.app.save(stored);
+        }
+        if (moved || fwf.isStale(stored)) {
+            try {
+                const fresh = fwf.refreshUserWeather(e.app, user, { seen: true });
+                if (fresh) return e.json(200, { weather: fresh });
+            } catch (err) {
+                e.app.logger().warn("[fwf] location: weather refresh failed", "user", user.id, "error", String(err));
+                // fall back to whatever we have stored
+            }
+        }
+
+        return e.json(200, { weather: fwf.storedPayload(stored) });
+    },
+    $apis.requireAuth()
+);
+
+// ---------------------------------------------------------------------------
+// GET /api/fwf/weather?users=id1,id2
+// Stored weather + forecast for the caller and their friends (no API calls).
+// ---------------------------------------------------------------------------
+routerAdd(
+    "GET",
+    "/api/fwf/weather",
+    (e) => {
+        const fwf = require(`${__hooks}/lib/fwf.js`);
+        const me = e.auth.id;
+        const requested = String(e.request.url.query().get("users") || "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter((s) => !!s)
+            .slice(0, 50);
+
+        // Only the caller and people in their contacts who are on the app.
+        const allowedRows = arrayOf(new DynamicModel({ id: "" }));
+        e.app
+            .db()
+            .newQuery(
+                `SELECT DISTINCT u.id FROM user_contacts c
+                   JOIN users u ON u.phone_number = c.contact_phone
+                  WHERE c.user = {:me} AND u.phone_number != ''`
+            )
+            .bind({ me: me })
+            .all(allowedRows);
+        const allowed = { [me]: true };
+        for (const r of allowedRows) allowed[r.id] = true;
+
+        const result = {};
+        for (const id of requested) {
+            if (!allowed[id]) continue;
+            const payload = fwf.storedPayload(fwf.findUserWeather(e.app, id));
+            if (payload) result[id] = payload;
+        }
+        return e.json(200, { weather: result });
     },
     $apis.requireAuth()
 );

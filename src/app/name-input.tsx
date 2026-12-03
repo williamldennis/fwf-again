@@ -59,7 +59,7 @@ export default function NameInput() {
                 keyboardShouldPersistTaps="handled"
             >
                 <View style={styles.content}>
-                    <Text style={styles.title}>What's your name?</Text>
+                    <Text style={styles.title}>What&apos;s your name?</Text>
                     <Text style={styles.subtitle}>
                         This will be shown to your friends when you plant in
                         their gardens

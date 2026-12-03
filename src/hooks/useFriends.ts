@@ -1,5 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { ContactsService, Friend } from '../services/contactsService';
+import { subscribeToRecords } from '../services/realtime';
+import { pb, getSelfieUrls } from '../utils/pocketbase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export interface UseFriendsResult {
@@ -145,6 +147,39 @@ export function useFriends(userId: string | null): UseFriendsResult {
       cancelled = true;
     };
   }, [userId, fetchFriendsData, FRIENDS_CACHE_KEY]);
+
+  // Live updates to friends' weather, city, level and selfies (e.g. when the
+  // server refreshes their weather), without refetching the list.
+  const friendIdsKey = friends.map(f => f.id).sort().join(',');
+  useEffect(() => {
+    const ids = friendIdsKey.split(',').filter(Boolean);
+    if (ids.length === 0) return;
+    const params: Record<string, string> = {};
+    const filter = pb.filter(
+      ids.map((id, i) => { params[`id${i}`] = id; return `id = {:id${i}}`; }).join(' || '),
+      params
+    );
+    return subscribeToRecords<any>('users', filter, (action, record) => {
+      if (action !== 'update') return;
+      setFriends(prev => prev.map(f => f.id !== record.id ? f : {
+        ...f,
+        full_name: record.full_name ?? f.full_name,
+        weather_temp: record.weather_temp ?? f.weather_temp,
+        weather_condition: record.weather_condition ?? f.weather_condition,
+        weather_icon: record.weather_icon ?? f.weather_icon,
+        weather_updated_at: record.weather_updated_at ?? f.weather_updated_at,
+        city_name: record.city_name || f.city_name,
+        latitude: record.latitude ?? f.latitude,
+        longitude: record.longitude ?? f.longitude,
+        current_level: record.current_level ?? f.current_level,
+        total_xp: record.total_xp ?? f.total_xp,
+        points: record.points ?? f.points,
+        selfie_urls: Object.keys(getSelfieUrls(record)).length > 0 ? getSelfieUrls(record) : f.selfie_urls,
+      }));
+    }, {
+      fields: 'id,collectionId,full_name,weather_temp,weather_condition,weather_icon,weather_updated_at,city_name,latitude,longitude,current_level,total_xp,points,selfie_sunny,selfie_cloudy,selfie_rainy,selfie_snowy,selfie_thunderstorm',
+    });
+  }, [friendIdsKey]);
 
   return {
     friends,
