@@ -13,6 +13,24 @@ migrate(
             users.fields.getByName("phone_number") &&
             !users.indexes.find((i) => i.includes("idx_users_phone_number"))
         ) {
+            // Existing data can have two accounts on one number (test and
+            // re-created accounts). Keep the most recently updated account on
+            // each number and clear it from the others, or the index can't be
+            // created and the server won't start.
+            app.db()
+                .newQuery(
+                    `UPDATE users SET phone_number = ''
+                      WHERE phone_number != ''
+                        AND id NOT IN (
+                            SELECT id FROM (
+                                SELECT id, ROW_NUMBER() OVER (
+                                    PARTITION BY phone_number ORDER BY updated DESC, id
+                                ) AS rn
+                                FROM users WHERE phone_number != ''
+                            ) WHERE rn = 1
+                        )`
+                )
+                .execute();
             users.indexes.push(phoneIndex);
             app.save(users);
         }
