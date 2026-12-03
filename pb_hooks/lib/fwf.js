@@ -170,8 +170,48 @@ function awardXP(app, userId, amount, actionType, description, context) {
 }
 
 // ---------------------------------------------------------------------------
+// Progression: one number (XP). Levels unlock plants and pots.
+// Mirrors src/utils/progression.ts on the app.
+// ---------------------------------------------------------------------------
+
+const BASE_HARVEST_XP = 20;
+
+/** Pots in a garden for its owner's level: 3, a 4th at level 5, a 5th at 10. */
+function potsForLevel(level) {
+    const l = Number(level) || 1;
+    return 3 + (l >= 5 ? 1 : 0) + (l >= 10 ? 1 : 0);
+}
+
+/** XP for harvesting: a base plus the plant's value (old harvest points). */
+function harvestXP(plant) {
+    return BASE_HARVEST_XP + (plant.getInt("harvest_points") || 0);
+}
+
+function unlockLevel(plant) {
+    return Math.max(1, plant.getInt("unlock_level") || 1);
+}
+
+// ---------------------------------------------------------------------------
 // Activity log
 // ---------------------------------------------------------------------------
+
+// Whether userId may plant in or harvest from ownerId's garden: their own, or
+// a friend in either direction (one has the other's phone number in contacts).
+function canTendGarden(app, userId, ownerId) {
+    if (!userId || !ownerId) return false;
+    if (userId === ownerId) return true;
+    const rows = arrayOf(new DynamicModel({ id: "" }));
+    app.db()
+        .newQuery(
+            `SELECT c.id FROM user_contacts c
+               JOIN users u ON u.phone_number = c.contact_phone AND u.phone_number != ''
+              WHERE (c.user = {:a} AND u.id = {:b}) OR (c.user = {:b} AND u.id = {:a})
+              LIMIT 1`
+        )
+        .bind({ a: userId, b: ownerId })
+        .all(rows);
+    return rows.length > 0;
+}
 
 function logActivity(app, fields) {
     const collection = app.findCollectionByNameOrId("garden_activities");
@@ -539,9 +579,13 @@ module.exports = {
     accumulateGrowth: accumulateGrowth,
     accumulateGarden: accumulateGarden,
     levelFromXP: levelFromXP,
+    potsForLevel: potsForLevel,
+    harvestXP: harvestXP,
+    unlockLevel: unlockLevel,
     xpToNextLevel: xpToNextLevel,
     awardXP: awardXP,
     logActivity: logActivity,
+    canTendGarden: canTendGarden,
     refreshUserWeather: refreshUserWeather,
     findUserWeather: findUserWeather,
     storedPayload: storedPayload,

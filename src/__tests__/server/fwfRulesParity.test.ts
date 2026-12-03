@@ -4,6 +4,7 @@
 // compare it against the app's implementations.
 
 import { XPService } from '../../services/xpService';
+import { potsForLevel, harvestXP, unlockLevel } from '../../utils/progression';
 
 // The shared jest setup wraps GrowthService; use the real class here.
 const { GrowthService } = jest.requireActual('../../services/growthService');
@@ -47,6 +48,22 @@ describe('server and app rules match', () => {
 
   it.each([1, 2, 10, 49, 50])('XP to next level from %i', (level) => {
     expect(fwf.xpToNextLevel(level)).toBe(XPService.calculateXPToNextLevel(level));
+  });
+});
+
+describe('progression rules match', () => {
+  it.each([1, 4, 5, 9, 10, 50])('pots at level %i', (level) => {
+    expect(fwf.potsForLevel(level)).toBe(potsForLevel(level));
+  });
+
+  it.each([0, 6, 38, undefined])('harvest XP for a plant worth %p', (points) => {
+    const fields = points === undefined ? {} : { harvest_points: points };
+    expect(fwf.harvestXP(record(fields))).toBe(harvestXP(fields as any));
+  });
+
+  it.each([undefined, 0, 1, 5, 10])('unlock level %p', (lvl) => {
+    const fields = lvl === undefined ? {} : { unlock_level: lvl };
+    expect(fwf.unlockLevel(record(fields))).toBe(unlockLevel(fields as any));
   });
 });
 
