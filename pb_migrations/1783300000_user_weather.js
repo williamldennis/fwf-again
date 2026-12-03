@@ -34,6 +34,9 @@ migrate(
                 { name: "geocoded_lat", type: "number" },
                 { name: "geocoded_lon", type: "number" },
                 { name: "fetched_at", type: "date" },
+                // Last time the user's app reported its location (for the optional
+                // WEATHER_ACTIVE_DAYS cost limit).
+                { name: "last_seen_at", type: "date" },
                 { name: "created", type: "autodate", onCreate: true, onUpdate: false },
                 { name: "updated", type: "autodate", onCreate: true, onUpdate: true },
             ],

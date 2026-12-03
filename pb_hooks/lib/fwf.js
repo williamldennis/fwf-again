@@ -191,7 +191,12 @@ function logActivity(app, fields) {
 // Weather (the server is the only thing that talks to OpenWeather)
 // ---------------------------------------------------------------------------
 
-const WEATHER_STALE_MS = 30 * 60 * 1000;
+// How old stored weather can get before we fetch again. Each refresh is one
+// paid One Call request, so this is the main cost dial (env: WEATHER_STALE_MINUTES).
+function weatherStaleMs() {
+    const minutes = Number($os.getenv("WEATHER_STALE_MINUTES")) || 30;
+    return Math.max(5, minutes) * 60 * 1000;
+}
 // Re-geocode the city only when someone moves this far (degrees, ~2km).
 const GEOCODE_MOVE_DEG = 0.02;
 
@@ -319,7 +324,7 @@ function findUserWeather(app, userId) {
  * the current condition on the user record (which credits growth at the old
  * weather via the users update hook). Returns the stored payload.
  */
-function refreshUserWeather(app, user) {
+function refreshUserWeather(app, user, options) {
     const lat = user.getFloat("latitude");
     const lon = user.getFloat("longitude");
     if (!lat && !lon) return null;
@@ -352,6 +357,7 @@ function refreshUserWeather(app, user) {
     stored.set("latitude", lat);
     stored.set("longitude", lon);
     stored.set("fetched_at", now);
+    if (options && options.seen) stored.set("last_seen_at", now);
     if (geocoded) {
         stored.set("geocoded_lat", lat);
         stored.set("geocoded_lon", lon);
@@ -386,7 +392,7 @@ function storedPayload(record) {
 function isStale(record) {
     if (!record) return true;
     const at = parseDate(record.getString("fetched_at"));
-    return !at || Date.now() - at.getTime() > WEATHER_STALE_MS;
+    return !at || Date.now() - at.getTime() > weatherStaleMs();
 }
 
 module.exports = {
@@ -402,4 +408,5 @@ module.exports = {
     findUserWeather: findUserWeather,
     storedPayload: storedPayload,
     isStale: isStale,
+    weatherStaleMs: weatherStaleMs,
 };

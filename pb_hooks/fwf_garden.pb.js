@@ -49,8 +49,16 @@ onRecordCreate((e) => {
 // ---------------------------------------------------------------------------
 cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
     const fwf = require(`${__hooks}/lib/fwf.js`);
-    const MAX_WEATHER_REFRESHES = 1000; // safety cap per run
-    const staleBefore = new Date(Date.now() - 30 * 60 * 1000).toISOString().replace("T", " ");
+    // Cost dials (each refresh = one paid One Call request):
+    //   WEATHER_STALE_MINUTES  refresh weather older than this (default 30)
+    //   WEATHER_ACTIVE_DAYS    only refresh people whose app reported in within
+    //                          this many days, plus anyone with growing plants
+    //                          (default 0 = everyone with a location)
+    //   WEATHER_MAX_PER_RUN    hard cap per 15-minute run (default 1000)
+    const MAX_WEATHER_REFRESHES = Math.max(0, Number($os.getenv("WEATHER_MAX_PER_RUN")) || 1000);
+    const activeDays = Math.max(0, Number($os.getenv("WEATHER_ACTIVE_DAYS")) || 0);
+    const staleBefore = new Date(Date.now() - fwf.weatherStaleMs()).toISOString().replace("T", " ");
+    const activeSince = new Date(Date.now() - activeDays * 86400000).toISOString().replace("T", " ");
 
     // 1. Weather
     if ($os.getenv("OPENWEATHER_API_KEY")) {
@@ -63,6 +71,10 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
                        LEFT JOIN user_weather w ON w.user = u.id
                       WHERE (u.latitude != 0 OR u.longitude != 0)
                         AND (w.id IS NULL OR w.fetched_at IS NULL OR w.fetched_at = '' OR w.fetched_at < {:staleBefore})
+                        AND ({:activeDays} = 0
+                             OR w.last_seen_at >= {:activeSince}
+                             OR EXISTS (SELECT 1 FROM planted_plants p2
+                                         WHERE p2.garden_owner = u.id AND (p2.harvested_at IS NULL OR p2.harvested_at = '')))
                       ORDER BY EXISTS (
                                  SELECT 1 FROM planted_plants p
                                   WHERE p.garden_owner = u.id AND (p.harvested_at IS NULL OR p.harvested_at = '')
@@ -70,7 +82,7 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
                                w.fetched_at ASC
                       LIMIT ${MAX_WEATHER_REFRESHES}`
                 )
-                .bind({ staleBefore: staleBefore })
+                .bind({ staleBefore: staleBefore, activeDays: activeDays, activeSince: activeSince })
                 .all(stale);
 
             for (const row of stale) {
@@ -435,10 +447,14 @@ routerAdd(
             e.app.save(user);
         }
 
-        const stored = fwf.findUserWeather(e.app, user.id);
+        let stored = fwf.findUserWeather(e.app, user.id);
+        if (stored) {
+            stored.set("last_seen_at", new Date().toISOString());
+            e.app.save(stored);
+        }
         if (moved || fwf.isStale(stored)) {
             try {
-                const fresh = fwf.refreshUserWeather(e.app, user);
+                const fresh = fwf.refreshUserWeather(e.app, user, { seen: true });
                 if (fresh) return e.json(200, { weather: fresh });
             } catch (err) {
                 e.app.logger().warn("[fwf] location: weather refresh failed", "user", user.id, "error", String(err));
