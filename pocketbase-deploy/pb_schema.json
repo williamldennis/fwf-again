@@ -142,6 +142,12 @@
         "name": "push_token",
         "type": "text",
         "required": false
+      },
+      {
+        "name": "city_name",
+        "type": "text",
+        "required": false,
+        "options": {}
       }
     ],
     "options": {
@@ -257,6 +263,18 @@
         "name": "harvester_id",
         "type": "text",
         "required": false
+      },
+      {
+        "name": "growth_hours",
+        "type": "number",
+        "required": false,
+        "options": {}
+      },
+      {
+        "name": "growth_updated_at",
+        "type": "date",
+        "required": false,
+        "options": {}
       }
     ]
   },
