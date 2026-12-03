@@ -12,8 +12,7 @@ import {
 } from "react-native";
 // @ts-ignore
 import tzlookup from "tz-lookup";
-import { DateTime } from "luxon";
-import { Stack, router } from "expo-router";
+import { Stack, router, useLocalSearchParams } from "expo-router";
 import { pb, clearAuth } from "../utils/pocketbase";
 import { useHeaderHeight } from "@react-navigation/elements";
 
@@ -26,6 +25,9 @@ import { useFriends } from "../hooks/useFriends";
 import { useGardenData } from "../hooks/useGardenData";
 import { useAvailablePlants } from "../hooks/useAvailablePlants";
 import { useXP } from "../hooks/useXP";
+import { useGardenRewards } from "../hooks/useGardenRewards";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { isUnlocked, potsForLevel, unlockLevel } from "../utils/progression";
 import { useWeatherData, getBackgroundColor } from "../hooks/useWeatherData";
 import { XPService } from "../services/xpService";
 import XPToast from "../components/XPToast";
@@ -38,11 +40,11 @@ import UserCard from "../components/UserCard";
 import FriendCard from "../components/FriendCard";
 import AddFriendsCard from "../components/AddFriendsCard";
 import CardStack from "../components/CardStack";
+import SelfiePrompt from "../components/SelfiePrompt";
 import DropdownMenu from "../components/DropdownMenu";
 import HeaderBar from "../components/HeaderBar";
 // SkeletonCard removed - using simple loading indicator instead to prevent UI jumping
 import AchievementDrawer from "../components/AchievementDrawer";
-import PointsInfoModal from "../components/PointsInfoModal";
 import WeatherModal from "../components/WeatherModal";
 import ActivityLogModal from "../components/ActivityLogModal";
 import GardenProfileModal from "../components/GardenProfileModal";
@@ -52,16 +54,17 @@ import { GrowthService } from "../services/growthService";
 import { TimeCalculationService } from "../services/timeCalculationService";
 import { HourlyForGraph, WeatherService } from "../services/weatherService";
 import { toDisplayWeather } from "../utils/weatherDisplay";
+import { isRealtimeConnected } from "../services/realtime";
 import { ContactsService, Friend } from "../services/contactsService";
 import FiveDayForecast from "../components/FiveDayForecast";
 import { analytics } from "../services/analyticsService";
 import { GardenService } from "../services/gardenService";
 import { AchievementService } from "../services/achievementService";
-import { ActivityService, GardenActivity } from "../services/activityService";
+import { ActivityService, GardenActivity, isFromSomeoneElse, mergeActivities } from "../services/activityService";
 import { WidgetService } from "../services/widgetService";
 import { registerWidgetBackgroundTask } from "../services/backgroundWidgetTask";
+import { stopBackgroundLocation, syncBackgroundLocation } from "../services/backgroundLocation";
 import * as Haptics from "expo-haptics";
-import { ca } from "zod/v4/locales";
 
 const getWeatherGradient = (weatherCondition: string) => {
     switch (weatherCondition?.toLowerCase()) {
@@ -139,7 +142,6 @@ export default function Home() {
         profile: userProfile,
         weatherLoading: profileWeatherLoading,
         profileLoading,
-        updatePoints,
         refreshProfile,
     } = useUserProfile(currentUserId);
     // check if need to display friendsLoading in ui, when cached data is served while new data is being fetched 
@@ -237,699 +239,26 @@ export default function Home() {
         refreshXP,
     } = useXP(currentUserId);
 
-    // Daily XP award function
-    const dailyXPCheckRef = useRef<string | null>(null);
-    const awardDailyXP = async () => {
-        if (!currentUserId) {
-            console.log("[XP] ❌ No currentUserId available for daily XP");
-            return;
-        }
-
-        // Launch, the user id arriving and returning to the foreground can all
-        // ask at once; check at most once per local day per session.
-        const today = DateTime.now().toISODate();
-        if (dailyXPCheckRef.current === `${currentUserId}:${today}`) return;
-        dailyXPCheckRef.current = `${currentUserId}:${today}`;
-
-        try {
-            // The server only awards this once per local day.
-            const result = await XPService.awardDailyXP(currentUserId);
-
-            console.log("[XP] 📊 Daily XP result:", result);
-
-            if (result.success) {
-                console.log("[XP] ✅ Daily XP awarded:", result.newTotalXP);
-
-                // Check for daily achievements (like Daily Gardener)
-                let achievementResult: any = null;
-                try {
-                    achievementResult =
-                        await AchievementService.checkAndAwardAchievements(
-                            currentUserId,
-                            "daily_use",
-                            { date: new Date().toISOString().split("T")[0] }
-                        );
-
-                    if (achievementResult.unlocked.length > 0) {
-                        console.log(
-                            "[XP] 🏆 Daily achievements unlocked:",
-                            achievementResult.unlocked
-                        );
-                        // Show achievement toast if any were unlocked
-                        if (achievementResult.unlocked.includes("daily_use")) {
-                            setXpToastMessage("Daily Gardener!");
-                            setXpToastSubtitle("7 consecutive days!");
-                            setXpToastAmount(50);
-                            setShowXPToast(true);
-                        }
-                    }
-                } catch (achievementError) {
-                    console.error(
-                        "[XP] ❌ Error checking daily achievements:",
-                        achievementError
-                    );
-                }
-
-                // Refresh XP data to update the display
-                await refreshXP();
-
-                // Trigger achievement drawer refresh to update daily streak
-                // Small delay to allow state to settle after XP award
-                setTimeout(() => {
-                    setAchievementRefreshTrigger((prev) => prev + 1);
-                }, 100);
-
-                // Show toast notification (only if no achievement toast was shown)
-                if (
-                    !achievementResult ||
-                    achievementResult.unlocked.length === 0
-                ) {
-                    setXpToastMessage("Daily Reward!");
-                    setXpToastSubtitle("You opened the app today!");
-                    setXpToastAmount(5);
-                    setShowXPToast(true);
-                }
-
-                console.log("[XP] 🎉 +5 XP Daily Reward!");
-            } else {
-                console.log(
-                    "[XP] ⏰ Daily XP already awarded today or failed:",
-                    result.error
-                );
-            }
-        } catch (error) {
-            console.error("[XP] ❌ Error awarding daily XP:", error);
-            dailyXPCheckRef.current = null; // allow a retry later
-        }
-    };
-
-    // Planting XP award function
-    const awardPlantingXP = async (
-        plantId: string,
-        plantName: string,
-        weatherCondition: string,
-        friendId: string
-    ) => {
-        if (!currentUserId) {
-            console.log("[XP] ❌ No currentUserId available for planting XP");
-            return;
-        }
-
-        console.log(
-            "[XP] 🌱 Starting planting XP award for user:",
-            currentUserId,
-            {
-                plantId,
-                plantName,
-                weatherCondition,
-                friendId,
-                isOwnGarden: friendId === currentUserId,
-            }
-        );
-
-        try {
-            let totalXP = 0;
-            let xpBreakdown: string[] = [];
-            let errors: string[] = [];
-
-            // 1. Award base XP for planting (10 XP)
-            try {
-                const baseXP = 10;
-                const baseResult = await XPService.awardXP(
-                    currentUserId,
-                    baseXP,
-                    "plant_seed",
-                    `Planted ${plantName}`,
-                    {
-                        plant_id: plantId,
-                        plant_name: plantName,
-                        weather_condition: weatherCondition,
-                    }
-                );
-
-                if (baseResult.success) {
-                    totalXP += baseXP;
-                    xpBreakdown.push(`+${baseXP} XP for planting`);
-                    console.log("[XP] ✅ Base planting XP awarded:", baseXP);
-                } else {
-                    const errorMsg = `Base XP failed: ${baseResult.error}`;
-                    errors.push(errorMsg);
-                    console.error(
-                        "[XP] ❌ Failed to award base planting XP:",
-                        baseResult.error
-                    );
-                }
-            } catch (error) {
-                const errorMsg = `Base XP exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error(
-                    "[XP] ❌ Exception awarding base planting XP:",
-                    error
-                );
-            }
-
-            // 2. Check for weather bonus XP
-            try {
-                const selectedPlant = availablePlants.find(
-                    (p) => p.id === plantId
-                );
-                if (selectedPlant) {
-                    const weatherBonus = GrowthService.getWeatherBonus(
-                        selectedPlant,
-                        weatherCondition
-                    );
-
-                    // Log weather bonus calculation for debugging
-                    console.log(`[XP] 🌤️ Weather bonus calculation:`, {
-                        plant: plantName,
-                        weather_condition: weatherCondition,
-                        weather_bonus: weatherBonus,
-                        plant_weather_prefs: selectedPlant.weather_bonus,
-                    });
-
-                    // Consider 1.5x or higher as optimal weather for bonus XP
-                    const isOptimalWeather = weatherBonus >= 1.5;
-
-                    if (isOptimalWeather) {
-                        try {
-                            const weatherBonusXP = 5;
-                            const weatherResult = await XPService.awardXP(
-                                currentUserId,
-                                weatherBonusXP,
-                                "weather_bonus_planting",
-                                `Planted ${plantName} in optimal weather (${weatherCondition})`,
-                                {
-                                    plant_id: plantId,
-                                    plant_name: plantName,
-                                    weather_condition: weatherCondition,
-                                    weather_bonus: weatherBonus,
-                                    is_optimal: true,
-                                }
-                            );
-
-                            if (weatherResult.success) {
-                                totalXP += weatherBonusXP;
-                                xpBreakdown.push(
-                                    `+${weatherBonusXP} XP optimal weather`
-                                );
-                                console.log(
-                                    "[XP] ✅ Weather bonus XP awarded:",
-                                    weatherBonusXP,
-                                    `(${plantName} in ${weatherCondition} - ${weatherBonus}x bonus)`
-                                );
-                            } else {
-                                const errorMsg = `Weather bonus XP failed: ${weatherResult.error}`;
-                                errors.push(errorMsg);
-                                console.error(
-                                    "[XP] ❌ Failed to award weather bonus XP:",
-                                    weatherResult.error
-                                );
-                            }
-                        } catch (error) {
-                            const errorMsg = `Weather bonus XP exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                            errors.push(errorMsg);
-                            console.error(
-                                "[XP] ❌ Exception awarding weather bonus XP:",
-                                error
-                            );
-                        }
-                    } else {
-                        console.log(
-                            `[XP] ℹ️ No weather bonus XP - ${plantName} in ${weatherCondition} (${weatherBonus}x bonus, need 1.5x+)`
-                        );
-                    }
-                } else {
-                    const errorMsg = `Plant not found for XP calculation: ${plantId}`;
-                    errors.push(errorMsg);
-                    console.warn(
-                        `[XP] ⚠️ Plant not found for XP calculation:`,
-                        plantId
-                    );
-                }
-            } catch (error) {
-                const errorMsg = `Weather bonus calculation exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error(
-                    "[XP] ❌ Exception in weather bonus calculation:",
-                    error
-                );
-            }
-
-            // 3. Award social XP for planting in friend gardens (25 XP)
-            try {
-                const isFriendGarden = friendId !== currentUserId;
-
-                if (isFriendGarden) {
-                    const socialXP = 25;
-                    const socialResult = await XPService.awardXP(
-                        currentUserId,
-                        socialXP,
-                        "social_planting",
-                        `Planted ${plantName} in friend's garden`,
-                        {
-                            plant_id: plantId,
-                            plant_name: plantName,
-                            garden_owner_id: friendId,
-                            planter_id: currentUserId,
-                            is_friend_garden: true,
-                        }
-                    );
-
-                    if (socialResult.success) {
-                        totalXP += socialXP;
-                        xpBreakdown.push(`+${socialXP} XP social planting`);
-                        console.log(
-                            "[XP] ✅ Social XP awarded:",
-                            socialXP,
-                            `(${plantName} in friend's garden)`
-                        );
-                    } else {
-                        const errorMsg = `Social XP failed: ${socialResult.error}`;
-                        errors.push(errorMsg);
-                        console.error(
-                            "[XP] ❌ Failed to award social XP:",
-                            socialResult.error
-                        );
-                    }
-                } else {
-                    console.log(
-                        "[XP] ℹ️ No social XP - planting in own garden"
-                    );
-                }
-            } catch (error) {
-                const errorMsg = `Social XP exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error("[XP] ❌ Exception awarding social XP:", error);
-            }
-
-            // 4. Check and award achievements
-            let achievementResult = { xpAwarded: 0, unlocked: [] as string[] };
-            try {
-                const isFriendGarden = friendId !== currentUserId;
-                const selectedPlant = availablePlants.find(
-                    (p) => p.id === plantId
-                );
-                const weatherBonus = selectedPlant
-                    ? GrowthService.getWeatherBonus(
-                        selectedPlant,
-                        weatherCondition
-                    )
-                    : 1.0;
-
-                // Enhanced achievement context with all relevant data
-                const achievementContext = {
-                    // Plant information
-                    plant_type: plantId,
-                    plant_name: plantName,
-                    plant_id: plantId,
-
-                    // Weather information
-                    weather_condition: weatherCondition,
-                    weather_bonus: weatherBonus,
-                    is_optimal_weather: weatherBonus >= 1.5,
-
-                    // Social information
-                    friend_garden: isFriendGarden,
-                    garden_owner_id: friendId,
-                    planter_id: currentUserId,
-
-                    // Achievement tracking data
-                    action_type: "plant_seed",
-                    action_count: 1, // This will be calculated by the service
-
-                    // Additional context for specific achievements
-                    unique_plants: true, // For collection achievements
-                    friend_gardens: isFriendGarden ? [friendId] : [], // For social achievements
-                    weather_mastery: {
-                        plant: plantName,
-                        weather: weatherCondition,
-                        bonus: weatherBonus,
-                        is_optimal: weatherBonus >= 1.5,
-                    },
-                };
-
-                console.log(
-                    "[XP] 🏆 Checking achievements with enhanced context:",
-                    achievementContext
-                );
-
-                achievementResult =
-                    await AchievementService.checkAndAwardAchievements(
-                        currentUserId,
-                        "plant_seed",
-                        achievementContext
-                    );
-
-                if (achievementResult.xpAwarded > 0) {
-                    totalXP += achievementResult.xpAwarded;
-                    xpBreakdown.push(
-                        `+${achievementResult.xpAwarded} XP achievements`
-                    );
-                    console.log(
-                        "[XP] 🏆 Achievement XP awarded:",
-                        achievementResult.xpAwarded
-                    );
-                    console.log(
-                        "[XP] 🏆 Unlocked achievements:",
-                        achievementResult.unlocked
-                    );
-
-                    // Trigger achievement drawer refresh
-                    setAchievementRefreshTrigger((prev) => prev + 1);
-                }
-            } catch (error) {
-                const errorMsg = `Achievement check exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error(
-                    "[XP] ❌ Exception checking achievements:",
-                    error
-                );
-            }
-
-            // 5. Refresh XP data and show toast
-            try {
-                if (totalXP > 0) {
-                    await refreshXP();
-
-                    // Enhanced toast notification with better messaging
-                    let toastMessage: string;
-                    let toastSubtitle: string | undefined;
-
-                    if (xpBreakdown.length === 1) {
-                        // Single XP source
-                        toastMessage = "Planting Reward!";
-                        toastSubtitle = xpBreakdown[0];
-                    } else if (xpBreakdown.length === 2) {
-                        // Two XP sources (e.g., base + weather bonus)
-                        toastMessage = "Planting Reward!";
-                        toastSubtitle = xpBreakdown.join(" + ");
-                    } else {
-                        // Multiple XP sources (base + weather + social + achievements)
-                        const baseAndWeather = xpBreakdown.filter(
-                            (x) =>
-                                x.includes("planting") ||
-                                x.includes("optimal weather")
-                        );
-                        const socialXP = xpBreakdown.filter((x) =>
-                            x.includes("social planting")
-                        );
-                        const achievementXP = xpBreakdown.filter((x) =>
-                            x.includes("achievements")
-                        );
-
-                        if (achievementXP.length > 0) {
-                            toastMessage = "Planting Reward + Achievements!";
-                            const baseWeatherSocial = [
-                                ...baseAndWeather,
-                                ...socialXP,
-                            ];
-                            toastSubtitle = `${baseWeatherSocial.join(" + ")} + ${achievementXP.join(" + ")}`;
-                        } else if (socialXP.length > 0) {
-                            toastMessage = "Planting Reward!";
-                            toastSubtitle = xpBreakdown.join(" + ");
-                        } else {
-                            toastMessage = "Planting Reward!";
-                            toastSubtitle = xpBreakdown.join(" + ");
-                        }
-                    }
-
-                    // Set toast with enhanced information
-                    setXpToastMessage(toastMessage);
-                    setXpToastSubtitle(toastSubtitle);
-                    setXpToastAmount(totalXP);
-                    setShowXPToast(true);
-
-                    // Log detailed XP breakdown
-                    console.log("[XP] 🎉 Planting XP Breakdown:", {
-                        total: totalXP,
-                        breakdown: xpBreakdown,
-                        message: toastMessage,
-                        subtitle: toastSubtitle,
-                    });
-
-                    // Log achievement details if any were unlocked
-                    if (achievementResult.unlocked.length > 0) {
-                        console.log(
-                            "[XP] 🏆 New achievements unlocked:",
-                            achievementResult.unlocked
-                        );
-
-                        // Show achievement toast
-                        const achievementDetails =
-                            AchievementService.getAchievementsByIds(
-                                achievementResult.unlocked
-                            );
-                        setAchievementToastData({
-                            achievements: achievementDetails,
-                            totalXPAwarded: achievementResult.xpAwarded,
-                        });
-                        setShowAchievementToast(true);
-
-                        // Trigger achievement drawer refresh (in case it's already open)
-                        setAchievementRefreshTrigger((prev) => prev + 1);
-                    }
-                } else {
-                    console.log("[XP] ℹ️ No XP awarded for planting");
-                }
-            } catch (error) {
-                const errorMsg = `Toast/refresh exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error("[XP] ❌ Exception in toast/refresh:", error);
-            }
-
-            // 6. Log final summary with any errors
-            if (errors.length > 0) {
-                console.warn("[XP] ⚠️ Planting XP completed with errors:", {
-                    totalXP,
-                    errors,
-                    plantName,
-                    weatherCondition,
-                });
-            } else {
-                console.log("[XP] ✅ Planting XP completed successfully:", {
-                    totalXP,
-                    plantName,
-                    weatherCondition,
-                });
-            }
-        } catch (error) {
-            console.error("[XP] ❌ Error awarding planting XP:", error);
-            // Don't throw - XP failures shouldn't break planting
-        }
-    };
-
-    // Harvest XP award function (similar to awardPlantingXP)
-    const awardHarvestingXP = async (
-        plantId: string,
-        plantName: string,
-        friendWeather: string,
-        friendId: string
-    ) => {
-        if (!currentUserId) {
-            console.log("[XP] ❌ No currentUserId available for harvesting XP");
-            return;
-        }
-
-        console.log(
-            "[XP] 🌾 Starting harvesting XP award for user:",
-            currentUserId,
-            {
-                plantId,
-                plantName,
-                friendWeather,
-                friendId,
-                isOwnGarden: friendId === currentUserId,
-            }
-        );
-
-        try {
-            let totalXP = 0;
-            let xpBreakdown: string[] = [];
-            let errors: string[] = [];
-
-            // 1. Award base XP for harvesting (20 XP)
-            try {
-                const baseXP = 20;
-                const baseResult = await XPService.awardXP(
-                    currentUserId,
-                    baseXP,
-                    "harvest_plant",
-                    `Harvested ${plantName}`,
-                    {
-                        plant_id: plantId,
-                        plant_name: plantName,
-                        weather_condition: friendWeather,
-                    }
-                );
-
-                if (baseResult.success) {
-                    totalXP += baseXP;
-                    xpBreakdown.push(`+${baseXP} XP for harvesting`);
-                    console.log("[XP] ✅ Base harvesting XP awarded:", baseXP);
-                } else {
-                    const errorMsg = `Base XP failed: ${baseResult.error}`;
-                    errors.push(errorMsg);
-                    console.error(
-                        "[XP] ❌ Failed to award base harvesting XP:",
-                        baseResult.error
-                    );
-                }
-            } catch (error) {
-                const errorMsg = `Base XP exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error(
-                    "[XP] ❌ Exception awarding base harvesting XP:",
-                    error
-                );
-            }
-
-            // 2. Check for achievements
-            let achievementResult: any = null;
-            try {
-                const contextData = {
-                    // Plant information
-                    plant_id: plantId,
-                    plant_name: plantName,
-                    plant_type: plantName.toLowerCase().replace(/\s+/g, "_"),
-
-                    // Weather information
-                    weather_condition: friendWeather,
-
-                    // Social information
-                    is_own_garden: friendId === currentUserId,
-                    garden_owner_id: friendId,
-                    harvester_id: currentUserId,
-
-                    // Action information
-                    action_type: "harvest_plant",
-                };
-
-                achievementResult =
-                    await AchievementService.checkAndAwardAchievements(
-                        currentUserId,
-                        "harvest_plant",
-                        contextData
-                    );
-
-                if (achievementResult.unlocked.length > 0) {
-                    totalXP += achievementResult.xpAwarded;
-                    xpBreakdown.push(
-                        `+${achievementResult.xpAwarded} XP achievements`
-                    );
-                    console.log(
-                        "[XP] 🏆 Achievement XP awarded:",
-                        achievementResult.xpAwarded,
-                        `(${achievementResult.unlocked.join(", ")})`
-                    );
-                } else {
-                    console.log("[XP] ℹ️ No new achievements unlocked");
-                }
-            } catch (error) {
-                const errorMsg = `Achievement check exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error(
-                    "[XP] ❌ Exception checking achievements:",
-                    error
-                );
-            }
-
-            // 3. Refresh XP data and show toast
-            try {
-                if (totalXP > 0) {
-                    await refreshXP();
-
-                    // Enhanced toast notification with better messaging
-                    let toastMessage: string;
-                    let toastSubtitle: string | undefined;
-
-                    if (xpBreakdown.length === 1) {
-                        // Single XP source
-                        toastMessage = "Harvest Reward!";
-                        toastSubtitle = xpBreakdown[0];
-                    } else if (xpBreakdown.length === 2) {
-                        // Two XP sources (e.g., base + achievements)
-                        toastMessage = "Harvest Reward + Achievements!";
-                        toastSubtitle = xpBreakdown.join(" + ");
-                    } else {
-                        // Multiple XP sources
-                        toastMessage = "Harvest Reward + Achievements!";
-                        toastSubtitle = xpBreakdown.join(" + ");
-                    }
-
-                    // Set toast with enhanced information
-                    setXpToastMessage(toastMessage);
-                    setXpToastSubtitle(toastSubtitle);
-                    setXpToastAmount(totalXP);
-                    setShowXPToast(true);
-
-                    // Log detailed XP breakdown
-                    console.log("[XP] 🎉 Harvesting XP Breakdown:", {
-                        total: totalXP,
-                        breakdown: xpBreakdown,
-                        message: toastMessage,
-                        subtitle: toastSubtitle,
-                    });
-
-                    // Log achievement details if any were unlocked
-                    if (achievementResult?.unlocked.length > 0) {
-                        console.log(
-                            "[XP] 🏆 New achievements unlocked:",
-                            achievementResult.unlocked
-                        );
-
-                        // Show achievement toast
-                        const achievementDetails =
-                            AchievementService.getAchievementsByIds(
-                                achievementResult.unlocked
-                            );
-                        setAchievementToastData({
-                            achievements: achievementDetails,
-                            totalXPAwarded: achievementResult.xpAwarded,
-                        });
-                        setShowAchievementToast(true);
-
-                        // Trigger achievement drawer refresh (in case it's already open)
-                        setAchievementRefreshTrigger((prev) => prev + 1);
-                    }
-                } else {
-                    console.log("[XP] ℹ️ No XP awarded for harvesting");
-                }
-            } catch (error) {
-                const errorMsg = `Toast/refresh exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error("[XP] ❌ Exception in toast/refresh:", error);
-            }
-
-            // 4. Log final summary with any errors
-            if (errors.length > 0) {
-                console.warn("[XP] ⚠️ Harvesting XP completed with errors:", {
-                    totalXP,
-                    errors,
-                    plantName,
-                    friendWeather,
-                });
-            } else {
-                console.log("[XP] ✅ Harvesting XP completed successfully:", {
-                    totalXP,
-                    plantName,
-                    friendWeather,
-                });
-
-                // Track plant harvest in analytics
-                analytics.track('plant_harvested', {
-                    plant_name: plantName,
-                    plant_id: plantId,
-                    xp_earned: totalXP,
-                    weather_condition: friendWeather,
-                    garden_owner: friendId === currentUserId ? 'self' : 'friend',
-                    achievements_unlocked: achievementResult?.unlocked?.length || 0,
-                });
-            }
-        } catch (error) {
-            console.error("[XP] ❌ Error awarding harvesting XP:", error);
-            // Don't throw - XP failures shouldn't break harvesting
-        }
-    };
+    // XP, achievements and their toasts for planting, harvesting and daily use
+    const {
+        awardDailyXP,
+        awardPlantingXP,
+        awardHarvestingXP,
+        showXPToast,
+        setShowXPToast,
+        xpToastMessage,
+        setXpToastMessage,
+        xpToastSubtitle,
+        setXpToastSubtitle,
+        xpToastAmount,
+        setXpToastAmount,
+        showAchievementToast,
+        setShowAchievementToast,
+        achievementToastData,
+        setAchievementToastData,
+        achievementRefreshTrigger,
+        setAchievementRefreshTrigger,
+    } = useGardenRewards({ currentUserId, availablePlants, refreshXP });
 
     // Local state for UI interactions
     const [showMenu, setShowMenu] = useState(false);
@@ -949,45 +278,33 @@ export default function Home() {
     const [selectedPlanterName, setSelectedPlanterName] =
         useState<string>("Unknown");
 
-    // XP Toast state
-    const [showXPToast, setShowXPToast] = useState(false);
-    const [xpToastMessage, setXpToastMessage] = useState("");
-    const [xpToastSubtitle, setXpToastSubtitle] = useState<string | undefined>(
-        undefined
-    );
-    const [xpToastAmount, setXpToastAmount] = useState<number | undefined>(
-        undefined
-    );
-
     // Harvest sparkle animation state
     const [showHarvestSparkle, setShowHarvestSparkle] = useState(false);
     const [harvestSparklePosition, setHarvestSparklePosition] = useState({ x: 0, y: 0 });
     const [harvestedPlantName, setHarvestedPlantName] = useState("");
-    const [harvestedPlantPoints, setHarvestedPlantPoints] = useState(0);
+    const [harvestedPlantXP, setHarvestedPlantXP] = useState(0);
     // Store pot position when plant is tapped for sparkle animation origin
     const [lastTappedPotPosition, setLastTappedPotPosition] = useState<{ x: number; y: number } | null>(null);
 
-    // Achievement Toast state
-    const [showAchievementToast, setShowAchievementToast] = useState(false);
-    const [achievementToastData, setAchievementToastData] = useState<{
-        achievements: any[];
-        totalXPAwarded: number;
-    }>({ achievements: [], totalXPAwarded: 0 });
-
-    // Achievement drawer refresh trigger
-    const [achievementRefreshTrigger, setAchievementRefreshTrigger] =
-        useState(0);
-
-    // Points info modal state
-    const [showPointsInfoModal, setShowPointsInfoModal] = useState(false);
     const [activities, setActivities] = useState<GardenActivity[]>([]);
     const [hasNewActivity, setHasNewActivity] = useState(false);
-    const handleNewActivity = useCallback((newActivity: GardenActivity) => {
-        setActivities((prev) => [newActivity, ...prev]);
-    }, []);
 
     // Activity log modal state
     const [showActivityLogModal, setShowActivityLogModal] = useState(false);
+    const activityLogOpenRef = useRef(false);
+    activityLogOpenRef.current = showActivityLogModal;
+
+    // One live subscription feeds the log (open or not) and the red dot.
+    const handleNewActivity = useCallback((newActivity: GardenActivity) => {
+        setActivities((prev) => mergeActivities([newActivity], prev));
+        if (
+            currentUserId &&
+            !activityLogOpenRef.current &&
+            isFromSomeoneElse(newActivity, currentUserId)
+        ) {
+            setHasNewActivity(true);
+        }
+    }, [currentUserId]);
 
     // User's 5-day forecast data
     const userFiveDayData = useMemo(() => {
@@ -1065,6 +382,7 @@ export default function Home() {
             if (currentUserId) {
                 await unregisterPushNotificationsAsync(currentUserId);
             }
+            await stopBackgroundLocation();
             await clearAuth();
             router.replace("/login");
         } catch (error: any) {
@@ -1131,7 +449,9 @@ export default function Home() {
             // current weather.
             growthIntervalRef.current = setInterval(
                 () => {
-                    if (AppState.currentState === "active") {
+                    // With live updates connected, changes already arrive as
+                    // they happen; this is only the fallback.
+                    if (AppState.currentState === "active" && !isRealtimeConnected()) {
                         updateGrowthRef.current();
                     }
                 },
@@ -1194,6 +514,17 @@ export default function Home() {
         };
     }, []); // Empty deps - only set up once
 
+    // Keep background location in step with the "Always" setting, which the
+    // user can change in Settings at any time.
+    useEffect(() => {
+        if (!currentUserId) return;
+        syncBackgroundLocation();
+        const sub = AppState.addEventListener("change", (state) => {
+            if (state === "active") syncBackgroundLocation();
+        });
+        return () => sub.remove();
+    }, [currentUserId]);
+
     // Award daily XP when currentUserId becomes available (if not already done)
     useEffect(() => {
         if (currentUserId && hasInitialized.current) {
@@ -1219,56 +550,54 @@ export default function Home() {
     }, [forecast]);
 
     // Activity bell badge related logic - simplified without retries
+    // Red dot: anything a friend did in your garden since you last opened the
+    // log. Checked when the profile loads and whenever the app comes back.
+    const lastCheckedActivityAtRef = useRef<string | null>(null);
+    lastCheckedActivityAtRef.current = userProfile?.lastCheckedActivityAt ?? null;
+    const profileLoaded = !!userProfile;
     const activityCheckRef = useRef(false);
     const checkNewActivity = useCallback(async () => {
-        if (!currentUserId || !userProfile) return;
-
-        // Prevent duplicate concurrent checks
-        if (activityCheckRef.current) return;
+        if (!currentUserId || activityCheckRef.current || activityLogOpenRef.current) return;
         activityCheckRef.current = true;
-
         try {
-            console.log("[App] 🔔 Checking for new activity...");
-            const latestActivityTs = await ActivityService.getLatestActivityTimestamp(currentUserId);
-
-            if (latestActivityTs && !userProfile.lastCheckedActivityAt) {
-                console.log("[App] 🔔 New activity found (no last checked timestamp)");
-                setHasNewActivity(true);
-            } else if (latestActivityTs && userProfile.lastCheckedActivityAt) {
-                const latest = DateTime.fromISO(latestActivityTs);
-                const lastChecked = DateTime.fromISO(userProfile.lastCheckedActivityAt);
-                const hasNew = latest > lastChecked;
-                console.log(`[App] 🔔 Activity check: hasNew=${hasNew}`);
-                setHasNewActivity(hasNew);
-            }
+            const unseen = await ActivityService.hasUnseenActivity(
+                currentUserId,
+                lastCheckedActivityAtRef.current
+            );
+            if (!activityLogOpenRef.current) setHasNewActivity(unseen);
         } catch (error) {
             console.warn("[App] ⚠️ Activity check failed:", error);
         } finally {
             activityCheckRef.current = false;
         }
-    }, [currentUserId, userProfile?.lastCheckedActivityAt]);
-
-    // Check for new activity only when user profile is ready (once)
-    const hasCheckedActivity = useRef(false);
-    useEffect(() => {
-        if (currentUserId && userProfile && !hasCheckedActivity.current) {
-            hasCheckedActivity.current = true;
-            checkNewActivity();
-        }
-    }, [currentUserId, userProfile, checkNewActivity]);
-
-    useEffect(() => {
-        if (currentUserId) {
-            const subscription = ActivityService.subscribeToActivities(
-                currentUserId,
-                handleNewActivity
-            );
-            return () => {
-                ActivityService.unsubscribeFromActivities(currentUserId);
-            };
-        }
     }, [currentUserId]);
 
+    useEffect(() => {
+        if (currentUserId && profileLoaded) checkNewActivity();
+    }, [currentUserId, profileLoaded, checkNewActivity]);
+
+    useEffect(() => {
+        const sub = AppState.addEventListener("change", (state) => {
+            if (state === "active") checkNewActivity();
+        });
+        return () => sub.remove();
+    }, [checkNewActivity]);
+
+    useEffect(() => {
+        if (!currentUserId) return;
+        const subscription = ActivityService.subscribeToActivities(currentUserId, handleNewActivity);
+        return () => subscription.unsubscribe();
+    }, [currentUserId, handleNewActivity]);
+
+    // A tapped "garden activity" notification opens the log.
+    const { open: openParam } = useLocalSearchParams<{ open?: string }>();
+    useEffect(() => {
+        if (openParam === "activity") {
+            setShowActivityLogModal(true);
+            setHasNewActivity(false);
+            router.setParams({ open: undefined });
+        }
+    }, [openParam]);
 
     // Combined loading state - only show loading for initial app setup
     // Removed isLoading variable - no longer needed
@@ -1402,28 +731,26 @@ export default function Home() {
         }
 
         // Quick local check for a friendly message; the server enforces it.
-        const plantingCost = selectedPlant.planting_cost || 0;
-        const currentPoints = userProfile?.points || 0;
-        if (currentPoints < plantingCost) {
+        const userLevel = xpData?.current_level || 1;
+        if (!isUnlocked(selectedPlant, userLevel)) {
             Alert.alert(
-                "Insufficient Points",
-                `You need ${plantingCost} points to plant ${selectedPlant.name}. You have ${currentPoints} points.`
+                "Not unlocked yet",
+                `${selectedPlant.name} unlocks at level ${unlockLevel(selectedPlant)}. You're level ${userLevel}.`
             );
             return;
         }
 
         try {
-            // One request: checks the pot, charges points, logs the activity.
-            const { plantedPlant, points } = await GardenService.plantSeed({
+            // One request: checks level and pot, plants (free), logs the activity.
+            const { plantedPlant } = await GardenService.plantSeed({
                 friendId,
                 slotIdx,
                 plantId,
                 availablePlants,
             });
 
-            // Show the new plant and balance right away, no refetch needed.
+            // Show the new plant right away, no refetch needed.
             upsertPlant(friendId, plantedPlant);
-            updatePoints(points).catch(() => {});
 
             // The garden owner's weather drives how fast it grows.
             const friendWeatherCondition =
@@ -1434,7 +761,7 @@ export default function Home() {
             analytics.track("plant_planted", {
                 plant_type: selectedPlant.name,
                 plant_id: plantId,
-                planting_cost: plantingCost,
+                unlock_level: unlockLevel(selectedPlant),
                 garden_owner: friendId === user.id ? "self" : "friend",
                 weather_condition: friendWeatherCondition,
             });
@@ -1504,7 +831,7 @@ export default function Home() {
 
     const handlePlantHarvested = async (harvestInfo: HarvestInfo) => {
         console.log(
-            "handlePlantHarvested called - updating points and gardens...",
+            "handlePlantHarvested called - updating XP and gardens...",
             harvestInfo
         );
 
@@ -1517,13 +844,13 @@ export default function Home() {
 
         setHarvestSparklePosition(sparklePosition);
         setHarvestedPlantName(harvestInfo.plantName);
-        setHarvestedPlantPoints(harvestInfo.harvestPoints);
+        setHarvestedPlantXP(harvestInfo.harvestXP);
         setShowHarvestSparkle(true);
 
         // Show harvest success toast immediately
         setXpToastMessage(`Harvested ${harvestInfo.plantName}!`);
-        setXpToastSubtitle(`+${harvestInfo.harvestPoints} points`);
-        setXpToastAmount(undefined);
+        setXpToastSubtitle(undefined);
+        setXpToastAmount(harvestInfo.harvestXP);
         setShowXPToast(true);
 
         // Haptic feedback for successful harvest
@@ -1536,13 +863,7 @@ export default function Home() {
         // Clear stored pot position
         setLastTappedPotPosition(null);
 
-        // Update user points after harvest
-        // The server returned the new balance; take the plant off screen locally.
-        if (currentUserId) {
-            updatePoints(harvestInfo.points).catch((error) => {
-                console.error("❌ Error updating points after harvest:", error);
-            });
-        }
+        // The server added the XP with the harvest; take the plant off screen locally.
         if (harvestInfo.gardenOwnerId && harvestInfo.plantedPlantId) {
             removePlant(harvestInfo.gardenOwnerId, harvestInfo.plantedPlantId);
         } else {
@@ -1599,20 +920,6 @@ export default function Home() {
         setShowAchievementDrawer(false);
     };
 
-    // Points info modal handlers
-    const openPointsInfoModal = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {
-            // Ignore haptic errors
-        });
-        setShowPointsInfoModal(true);
-    };
-
-    const closePointsInfoModal = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
-            // Ignore haptic errors
-        });
-        setShowPointsInfoModal(false);
-    };
 
     // Garden profile modal handlers
     const openGardenProfileModal = () => {
@@ -1658,6 +965,7 @@ export default function Home() {
             // Ignore haptic errors
         });
         setShowActivityLogModal(true);
+        setHasNewActivity(false);
     };
 
     const closeActivityLogModal = () => {
@@ -1672,6 +980,38 @@ export default function Home() {
         setShowHarvestSparkle(false);
         // Toast is shown immediately in handlePlantHarvested, so no need to show it here
     };
+
+    // Level-ups are what unlock plants and pots, so say what just opened up.
+    const lastLevelRef = useRef<number | null>(null);
+    useEffect(() => {
+        const level = xpData?.current_level;
+        if (!level) return;
+        const previous = lastLevelRef.current;
+        lastLevelRef.current = level;
+        if (previous === null || level <= previous) return;
+
+        const unlocked: string[] = availablePlants
+            .filter((p: any) => unlockLevel(p) > previous && unlockLevel(p) <= level)
+            .map((p: any) => p.name);
+        if (potsForLevel(level) > potsForLevel(previous)) unlocked.push("a new pot");
+
+        setXpToastMessage(`Level ${level}!`);
+        setXpToastSubtitle(unlocked.length > 0 ? `Unlocked ${unlocked.join(", ")}` : undefined);
+        setXpToastAmount(undefined);
+        setShowXPToast(true);
+    }, [xpData?.current_level, availablePlants, setXpToastMessage, setXpToastSubtitle, setXpToastAmount, setShowXPToast]);
+
+    // Stable handler identities so the memoized card stack doesn't re-render
+    // every time a toast, modal or menu changes state.
+    const stablePlantPress = useStableCallback(handlePlantPress);
+    const stablePlantDetailsPress = useStableCallback(handlePlantDetailsPress);
+    const stableOpenWeatherModal = useStableCallback(openWeatherModal);
+    const stableShare = useStableCallback(async () => {
+        await Share.share({
+            message:
+                "Download Fair Weather Friend (it's a beta version)\nhttps://testflight.apple.com/join/5cE5YR9W",
+        });
+    });
 
     // Fetch available plants when PlantPicker is opened and not already loaded
     useEffect(() => {
@@ -1745,10 +1085,8 @@ export default function Home() {
                     }}
                 >
                     <HeaderBar
-                        points={userProfile?.points || 0}
                         onMenuPress={() => setShowMenu(true)}
                         onXPPress={openGardenProfileModal}
-                        onPointsPress={openGardenProfileModal}
                         onActivityLogPress={openActivityLogModal}
                         xpData={xpData}
                         hasNewActivity={hasNewActivity}
@@ -1799,16 +1137,22 @@ export default function Home() {
                         </View>
                     )}
 
+                {/* Invite a selfie for today's weather if they don't have one yet */}
+                <SelfiePrompt
+                    selfieUrls={userProfile ? userProfile.selfieUrls || {} : null}
+                    weatherCondition={weather?.weather?.[0]?.main}
+                />
+
                 {/* Always show UI - data populates progressively */}
                 <CardStack
                         weather={weather}
-                        selfieUrls={userProfile?.selfieUrls || null}
-                        userPoints={userProfile?.points || 0}
+                        selfieUrls={userProfile?.selfieUrls ?? null}
+                        userLevel={xpData?.current_level || 1}
                         currentUserId={currentUserId}
                         plantedPlants={plantedPlants}
-                        onPlantPress={handlePlantPress}
-                        onPlantDetailsPress={handlePlantDetailsPress}
-                        onWeatherPress={openWeatherModal}
+                        onPlantPress={stablePlantPress}
+                        onPlantDetailsPress={stablePlantDetailsPress}
+                        onWeatherPress={stableOpenWeatherModal}
                         forecastData={userFiveDayData}
                         hourlyForecast={hourly}
                         hourlyForGraph={hourlyForGraph}
@@ -1819,12 +1163,7 @@ export default function Home() {
                         friends={friends}
                         friendForecasts={friendForecasts}
                         onFetchForecast={fetchFriendForecast}
-                        onShare={async () => {
-                            await Share.share({
-                                message:
-                                    "Download Fair Weather Friend (it's a beta version)\nhttps://testflight.apple.com/join/5cE5YR9W",
-                            });
-                        }}
+                        onShare={stableShare}
                     />
             </View>
 
@@ -1847,7 +1186,7 @@ export default function Home() {
                 weatherCondition={""}
                 plants={availablePlants}
                 loading={availablePlantsLoading}
-                userPoints={userProfile?.points || 0}
+                userLevel={xpData?.current_level || 1}
             />
 
             {/* PLANT DETAILS MODAL */}
@@ -1897,13 +1236,6 @@ export default function Home() {
                 />
             )}
 
-            {/* POINTS INFO MODAL */}
-            <PointsInfoModal
-                visible={showPointsInfoModal}
-                onClose={closePointsInfoModal}
-                currentPoints={userProfile?.points || 0}
-            />
-
             {/* WEATHER MODAL */}
             <WeatherModal
                 visible={showWeatherModal}
@@ -1931,7 +1263,6 @@ export default function Home() {
                     visible={showGardenProfileModal}
                     onClose={closeGardenProfileModal}
                     userId={currentUserId}
-                    currentPoints={userProfile?.points || 0}
                     xpData={xpData}
                     refreshTrigger={achievementRefreshTrigger}
                 />

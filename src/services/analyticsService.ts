@@ -30,8 +30,6 @@ class AnalyticsService {
       this.posthog = new PostHog(apiKey, {
         host,
         captureAppLifecycleEvents: true,
-        captureDeepLinks: true,
-        recordScreenViews: true,
       });
 
       console.log('✅ PostHog initialized successfully');

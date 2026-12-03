@@ -10,7 +10,7 @@
 //     owner's phone is closed.
 //   - Planting, harvesting, XP and contacts run in one transaction each, so
 //     two taps (or two friends) can't double-plant a pot, double-harvest a
-//     plant, or overwrite each other's points/XP.
+//     plant, or overwrite each other's XP.
 
 // ---------------------------------------------------------------------------
 // Weather changes: credit growth at the OLD weather up to the moment it changed
@@ -28,6 +28,35 @@ onRecordUpdate((e) => {
         fwf.accumulateGarden(e.app, e.record.id, oldCondition, new Date());
     } catch (err) {
         e.app.logger().error("[fwf] growth on weather change failed", "user", e.record.id, "error", String(err));
+    }
+}, "users");
+
+// A phone's push token belongs to whoever signed in last on it. Without this,
+// signing out offline and into another account leaves both accounts on the same
+// token, so one person gets the other's garden notifications.
+onRecordUpdate((e) => {
+    const original = e.record.original();
+    const oldToken = original ? original.getString("push_token") : "";
+    const token = e.record.getString("push_token");
+
+    e.next();
+
+    if (!token || token === oldToken) return;
+    try {
+        const others = e.app.findRecordsByFilter(
+            "users",
+            "push_token = {:token} && id != {:id}",
+            "",
+            0,
+            0,
+            { token: token, id: e.record.id }
+        );
+        for (const other of others) {
+            other.set("push_token", "");
+            e.app.save(other);
+        }
+    } catch (err) {
+        e.app.logger().error("[fwf] clearing duplicate push token failed", "user", e.record.id, "error", String(err));
     }
 }, "users");
 
@@ -121,11 +150,20 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
             $app.logger().error("[fwf] cron: growth failed", "user", ownerId, "error", String(err));
         }
     }
+
+    // 3. "Ready to harvest" pushes for plants that just matured
+    try {
+        fwf.notifyReadyPlants($app);
+    } catch (err) {
+        $app.logger().error("[fwf] cron: ready notifications failed", "error", String(err));
+    }
 });
 
 // ---------------------------------------------------------------------------
 // POST /api/fwf/plant  { gardenOwnerId, slot, plantId }
-// Checks the pot, charges the planting cost and logs the activity atomically.
+// Planting is free. The plant must be unlocked at the planter's level, and the
+// pot must exist in the owner's garden (3, 4 at level 5, 5 at level 10) and be
+// empty. Checks, planting and the activity log run in one transaction.
 // ---------------------------------------------------------------------------
 routerAdd(
     "POST",
@@ -138,20 +176,29 @@ routerAdd(
         const plantId = String(body.plantId || "");
         const userId = e.auth.id;
 
-        if (!gardenOwnerId || !plantId || !isFinite(slot)) {
+        if (!gardenOwnerId || !plantId || !isFinite(slot) || slot < 0 || Math.floor(slot) !== slot) {
             throw new BadRequestError("gardenOwnerId, slot and plantId are required.");
+        }
+        if (!fwf.canTendGarden(e.app, userId, gardenOwnerId)) {
+            throw new ForbiddenError("You can only plant in your own or a friend's garden.");
         }
 
         let result = null;
         e.app.runInTransaction((txApp) => {
             const user = txApp.findRecordById("users", userId);
             const plant = txApp.findRecordById("plants", plantId);
-            const cost = plant.getInt("planting_cost");
-            const points = user.getInt("points");
-            if (points < cost) {
-                throw new BadRequestError("Not enough points to plant " + plant.getString("name") + ".", {
-                    code: "insufficient_points",
+            const owner = gardenOwnerId === userId ? user : txApp.findRecordById("users", gardenOwnerId);
+
+            const level = user.getInt("current_level") || 1;
+            const needed = fwf.unlockLevel(plant);
+            if (level < needed) {
+                throw new BadRequestError(plant.getString("name") + " unlocks at level " + needed + ".", {
+                    code: "plant_locked",
                 });
+            }
+
+            if (slot >= fwf.potsForLevel(owner.getInt("current_level"))) {
+                throw new BadRequestError("This pot isn't unlocked yet.", { code: "pot_locked" });
             }
 
             const occupied = txApp.findRecordsByFilter(
@@ -179,9 +226,6 @@ routerAdd(
             planted.set("growth_updated_at", now);
             txApp.save(planted);
 
-            user.set("points", points - cost);
-            txApp.save(user);
-
             fwf.logActivity(txApp, {
                 gardenOwner: gardenOwnerId,
                 actor: userId,
@@ -192,7 +236,7 @@ routerAdd(
                 actorName: user.getString("full_name") || "Unknown",
             });
 
-            result = { plantedPlant: planted, points: points - cost };
+            result = { plantedPlant: planted };
         });
 
         return e.json(200, result);
@@ -202,7 +246,7 @@ routerAdd(
 
 // ---------------------------------------------------------------------------
 // POST /api/fwf/harvest  { plantedPlantId }
-// Only one person can harvest a plant; points and the activity are atomic.
+// Only one person can harvest a plant; the XP award and the activity are atomic.
 // ---------------------------------------------------------------------------
 routerAdd(
     "POST",
@@ -226,6 +270,10 @@ routerAdd(
                 throw new BadRequestError("This plant has already been harvested.", { code: "already_harvested" });
             }
 
+            if (!fwf.canTendGarden(txApp, userId, planted.getString("garden_owner"))) {
+                throw new ForbiddenError("You can only harvest in your own or a friend's garden.");
+            }
+
             const plant = txApp.findRecordById("plants", planted.getString("plant"));
             const owner = txApp.findRecordById("users", planted.getString("garden_owner"));
             const growth = fwf.accumulateGrowth(planted, plant, owner.getString("weather_condition"), new Date());
@@ -239,11 +287,15 @@ routerAdd(
             planted.set("is_mature", true);
             txApp.save(planted);
 
-            const harvestPoints = plant.getInt("harvest_points") || 10;
+            // Harvesting pays XP (one number to follow), in the same transaction.
             const harvester = txApp.findRecordById("users", userId);
-            const points = harvester.getInt("points") + harvestPoints;
-            harvester.set("points", points);
-            txApp.save(harvester);
+            const amount = fwf.harvestXP(plant);
+            const xp = fwf.awardXP(txApp, userId, amount, "harvest_plant", "Harvested " + plant.getString("name"), {
+                plant_id: plant.id,
+                plant_name: plant.getString("name"),
+                garden_owner_id: planted.getString("garden_owner"),
+                weather_condition: owner.getString("weather_condition"),
+            });
 
             fwf.logActivity(txApp, {
                 gardenOwner: planted.getString("garden_owner"),
@@ -255,7 +307,7 @@ routerAdd(
                 actorName: harvester.getString("full_name") || "Unknown",
             });
 
-            result = { points: points, harvestPoints: harvestPoints, plantName: plant.getString("name") };
+            result = { harvestXP: amount, xp: xp, plantName: plant.getString("name") };
         });
 
         return e.json(200, result);
@@ -339,7 +391,6 @@ routerAdd(
                 weather_updated_at: "",
                 latitude: -0,
                 longitude: -0,
-                points: -0,
                 current_level: -0,
                 total_xp: -0,
                 selfie_sunny: "",
@@ -357,7 +408,7 @@ routerAdd(
                         COALESCE(u.city_name, '') AS city_name,
                         u.weather_temp, u.weather_condition, u.weather_icon,
                         COALESCE(u.weather_updated_at, '') AS weather_updated_at,
-                        u.latitude, u.longitude, u.points, u.current_level, u.total_xp,
+                        u.latitude, u.longitude, u.current_level, u.total_xp,
                         u.selfie_sunny, u.selfie_cloudy, u.selfie_rainy, u.selfie_snowy, u.selfie_thunderstorm
                    FROM user_contacts c
                    JOIN users u ON u.phone_number = c.contact_phone

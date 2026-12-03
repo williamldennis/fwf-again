@@ -6,7 +6,9 @@ import { GardenAreaProps, GrowthStage } from "../types/garden";
 import { GrowthService } from "../services/growthService";
 import DirtParticles from "./DirtParticles";
 
-const SLOT_COUNT = 3;
+const DEFAULT_POT_COUNT = 3;
+// Pots shrink a little as a garden grows so 4 or 5 still fit on one card.
+const potSizeFor = (count: number) => (count >= 5 ? 64 : count === 4 ? 76 : 90);
 
 // Simple image mapping - no complex preloading
 const plantStageImages: Record<string, Record<number, any>> = {
@@ -54,6 +56,72 @@ const getPlantImage = (plantName: string, stage: GrowthStage) => {
 
 const emptyPotImg = require("../../assets/images/plants/empty_pot.png");
 
+const WEATHER_EMOJI: Record<string, string> = {
+    clear: "☀️",
+    clouds: "☁️",
+    rain: "🌧️",
+    drizzle: "🌦️",
+    mist: "🌫️",
+    fog: "🌫️",
+    haze: "🌫️",
+    snow: "❄️",
+    thunderstorm: "⛈️",
+};
+
+function formatMultiplier(bonus: number): string {
+    if (Math.abs(bonus - 0.5) < 0.01) return "½×";
+    const rounded = Math.round(bonus * 10) / 10;
+    return `${rounded}×`;
+}
+
+/**
+ * Small chip on a growing plant showing how today's weather (in this garden)
+ * changes its speed: "☀️ 2×" faster, "🌧️ ½×" slower.
+ */
+const WeatherSpeedChip: React.FC<{ plant: any; weatherCondition: string }> = ({ plant, weatherCondition }) => {
+    if (!plant || !weatherCondition) return null;
+    const bonus = GrowthService.getWeatherBonus(plant, weatherCondition);
+    const emoji = WEATHER_EMOJI[weatherCondition.toLowerCase()] || "🌤️";
+    const faster = bonus > 1.01;
+    const slower = bonus < 0.99;
+    const label = faster
+        ? `Growing ${formatMultiplier(bonus)} faster in today's weather`
+        : slower
+          ? `Growing slower (${formatMultiplier(bonus)}) in today's weather`
+          : "Growing at normal speed in today's weather";
+    return (
+        <View
+            accessible
+            accessibilityLabel={label}
+            style={{
+                position: "absolute",
+                top: -4,
+                right: -6,
+                flexDirection: "row",
+                alignItems: "center",
+                paddingVertical: 2,
+                paddingHorizontal: 6,
+                borderRadius: 999,
+                backgroundColor: faster ? "#E8F5E9" : slower ? "#FFF3E0" : "rgba(255,255,255,0.9)",
+                borderWidth: 1,
+                borderColor: faster ? "#66BB6A" : slower ? "#FFA726" : "#DDD",
+            }}
+        >
+            <Text style={{ fontSize: 10 }}>{emoji}</Text>
+            <Text
+                style={{
+                    fontSize: 10,
+                    fontWeight: "700",
+                    marginLeft: 2,
+                    color: faster ? "#2E7D32" : slower ? "#E65100" : "#555",
+                }}
+            >
+                {formatMultiplier(bonus)}
+            </Text>
+        </View>
+    );
+};
+
 export const GardenArea: React.FC<GardenAreaProps> = (props) => {
     const {
         gardenOwnerId,
@@ -62,7 +130,9 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
         onPlantPress,
         isGardenFull,
         onPlantDetailsPress, // New callback for plant details
+        potCount = DEFAULT_POT_COUNT,
     } = props;
+    const potSize = potSizeFor(potCount);
 
     // State for dirt particle animation
     const [showParticles, setShowParticles] = useState(false);
@@ -156,7 +226,7 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
     });
 
     // Fill up to 3 slots with either a plant or null (for empty)
-    const slots = Array(SLOT_COUNT)
+    const slots = Array(potCount)
         .fill(null)
         .map((_, i) => slotMap[i] || null);
 
@@ -266,7 +336,7 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                         >
                             <Image
                                 source={emptyPotImg}
-                                style={{ width: 90, height: 90 }}
+                                style={{ width: potSize, height: potSize }}
                                 contentFit="contain"
                                 cachePolicy="memory-disk"
                                 priority="high"
@@ -319,7 +389,7 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                         >
                             <Image
                                 source={getPlantImage(plantName, stage)}
-                                style={{ width: 90, height: 90 }}
+                                style={{ width: potSize, height: potSize }}
                                 contentFit="contain"
                                 cachePolicy="memory-disk"
                                 priority="high"
@@ -335,15 +405,19 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                                     );
                                 }}
                             />
+                            {/* How today's weather here is changing its speed */}
+                            {stage < 5 && expandedPlant && (
+                                <WeatherSpeedChip plant={expandedPlant} weatherCondition={weatherCondition} />
+                            )}
                             {/* Shining stars animation for mature plants */}
                             {stage === 5 && (
                                 <View
                                     style={{
                                         position: "absolute",
                                         top: 0,
-                                        left: 10,
-                                        width: 70,
-                                        height: 70,
+                                        left: potSize * 0.11,
+                                        width: potSize * 0.78,
+                                        height: potSize * 0.78,
                                         justifyContent: "center",
                                         alignItems: "center",
                                     }}
@@ -353,8 +427,8 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                                         autoPlay
                                         loop
                                         style={{
-                                            width: 80,
-                                            height: 80,
+                                            width: potSize * 0.89,
+                                            height: potSize * 0.89,
                                         }}
                                     />
                                 </View>

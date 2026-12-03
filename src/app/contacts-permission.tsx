@@ -4,6 +4,8 @@ import { router } from 'expo-router';
 import * as Contacts from 'expo-contacts';
 import { pb } from '../utils/pocketbase';
 import { ContactsService } from '../services/contactsService';
+// Resolved by Metro to contacts@3x.png
+// eslint-disable-next-line import/no-unresolved
 import contactsImg from '../../assets/images/contacts.png';
 
 export default function ContactsPermission() {

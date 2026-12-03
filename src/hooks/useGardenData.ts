@@ -1,6 +1,8 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import { AppState } from 'react-native';
 import { GardenService } from '../services/gardenService';
+import { pb } from '../utils/pocketbase';
+import { subscribeToRecords } from '../services/realtime';
 
 export interface UseGardenDataResult {
   plantedPlants: Record<string, any[]>;
@@ -86,8 +88,20 @@ export function useGardenData(userId: string | null, friends: { id: string }[] =
 
   const upsertPlant = useCallback((gardenOwnerId: string, plantedPlant: any) => {
     setPlantedPlants(prev => {
-      const others = (prev[gardenOwnerId] || []).filter(p => p.id !== plantedPlant.id);
-      return { ...prev, [gardenOwnerId]: [plantedPlant, ...others] };
+      const current = prev[gardenOwnerId] || [];
+      const index = current.findIndex(p => p.id === plantedPlant.id);
+      if (index === -1) {
+        return { ...prev, [gardenOwnerId]: [plantedPlant, ...current] };
+      }
+      // Replace in place, keeping the expanded plant if the update lacks it.
+      const merged = {
+        ...current[index],
+        ...plantedPlant,
+        expand: plantedPlant.expand?.plant ? plantedPlant.expand : current[index].expand,
+      };
+      const next = current.slice();
+      next[index] = merged;
+      return { ...prev, [gardenOwnerId]: next };
     });
   }, []);
 
@@ -110,6 +124,33 @@ export function useGardenData(userId: string | null, friends: { id: string }[] =
     }
     fetchAllGardens();
   }, [userId, friendIdsKey, fetchAllGardens]);
+
+  // Live updates: friends planting/harvesting and the server crediting growth
+  // arrive as they happen, filtered on the server to these gardens.
+  useEffect(() => {
+    if (userIds.length === 0) return;
+    const params: Record<string, string> = {};
+    const ownerFilter = userIds
+      .map((id, i) => {
+        params[`id${i}`] = id;
+        return `garden_owner = {:id${i}}`;
+      })
+      .join(' || ');
+    return subscribeToRecords<any>(
+      'planted_plants',
+      pb.filter(ownerFilter, params),
+      (action, record) => {
+        const owner = record?.garden_owner;
+        if (!owner) return;
+        if (action === 'delete' || record.harvested_at) {
+          removePlant(owner, record.id);
+        } else {
+          upsertPlant(owner, record);
+        }
+      },
+      { expand: 'plant' }
+    );
+  }, [userIds, upsertPlant, removePlant]);
 
   // Pick up friends' planting/harvesting and server-side growth when the app
   // comes back to the foreground.

@@ -9,7 +9,10 @@ import {
     Image,
     Platform,
 } from "react-native";
-import { router } from "expo-router";
+import { router, useLocalSearchParams } from "expo-router";
+import * as Location from "expo-location";
+import { WeatherService } from "../services/weatherService";
+import { SELFIE_KEYS, SelfieKey, isSelfieKey, selfieKeyForWeather } from "../utils/selfies";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { pb } from "../utils/pocketbase";
 import LottieView from "lottie-react-native";
@@ -52,7 +55,49 @@ const WEATHER_TYPES = [
     },
 ];
 
+/**
+ * Today's weather where the user is, as a selfie slot. Uses the weather on
+ * their record if we have it; otherwise reports their location (which also
+ * loads their weather for the home screen). Falls back to sunny.
+ */
+async function detectTodaysSelfieKey(): Promise<SelfieKey> {
+    const condition = (pb.authStore.model as any)?.weather_condition;
+    if (condition) return selfieKeyForWeather(condition);
+    try {
+        const { status } = await Location.getForegroundPermissionsAsync();
+        if (status !== "granted") return "sunny";
+        const position =
+            (await Location.getLastKnownPositionAsync({ maxAge: 60 * 60 * 1000 }).catch(() => null)) ??
+            (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
+        const weather = await WeatherService.updateLocation(position.coords.latitude, position.coords.longitude);
+        return selfieKeyForWeather(weather?.current?.weather?.[0]?.main);
+    } catch {
+        return "sunny";
+    }
+}
+
+/**
+ * Selfie capture.
+ *   /selfie                 signup: one selfie for today's weather
+ *   /selfie?weather=rainy   add one selfie (prompted when that weather happens)
+ *   /selfie?all=1           retake all five
+ */
 export default function Selfie() {
+    const params = useLocalSearchParams<{ weather?: string; all?: string }>();
+    const mode: "signup" | "single" | "all" =
+        params.all === "1" ? "all" : isSelfieKey(params.weather) ? "single" : "signup";
+
+    const [keys, setKeys] = useState<SelfieKey[] | null>(
+        mode === "all" ? [...SELFIE_KEYS] : mode === "single" ? [params.weather as SelfieKey] : null
+    );
+    useEffect(() => {
+        if (mode === "signup" && !keys) {
+            detectTodaysSelfieKey().then((key) => setKeys([key]));
+        }
+    }, [mode, keys]);
+
+    const steps = (keys || []).map((key) => WEATHER_TYPES.find((w) => w.key === key)!).filter(Boolean);
+
     const [currentIndex, setCurrentIndex] = useState(0);
     const [selfies, setSelfies] = useState<Record<string, string>>({});
     const [loading, setLoading] = useState(false);
@@ -60,10 +105,8 @@ export default function Selfie() {
     const cameraRef = useRef<CameraView>(null);
     const [permission, requestPermission] = useCameraPermissions();
 
-    const currentWeather = WEATHER_TYPES[currentIndex];
-
-    // Note: index.tsx already checks if user has all selfies before routing here
-    // So we can skip the redundant check and go straight to camera
+    const currentWeather = steps[currentIndex] || WEATHER_TYPES[0];
+    const isLastStep = currentIndex >= steps.length - 1;
 
     const handleCapture = async () => {
         if (cameraRef.current) {
@@ -79,7 +122,7 @@ export default function Selfie() {
 
             // Auto-advance to next weather type after a short delay
             setTimeout(() => {
-                if (currentIndex < WEATHER_TYPES.length - 1) {
+                if (!isLastStep) {
                     setCurrentIndex((prev) => prev + 1);
                     setCapturedPhoto(null);
                 } else {
@@ -95,7 +138,7 @@ export default function Selfie() {
     };
 
     const handleNext = async () => {
-        if (currentIndex < WEATHER_TYPES.length - 1) {
+        if (!isLastStep) {
             setCurrentIndex((prev) => prev + 1);
             setCapturedPhoto(null);
         } else {
@@ -135,7 +178,11 @@ export default function Selfie() {
             // Upload files to PocketBase
             await pb.collection("users").update(user.id, formData);
 
-            router.replace("/home");
+            if (mode === "single" && router.canGoBack()) {
+                router.back();
+            } else {
+                router.replace("/home");
+            }
         } catch (error: any) {
             console.error("Failed to save selfies:", error);
             Alert.alert("Error", `Failed to save selfies: ${error?.message || error}`);
@@ -143,6 +190,15 @@ export default function Selfie() {
             setLoading(false);
         }
     };
+
+    if (!keys || steps.length === 0) {
+        return (
+            <View className="flex-1 justify-center items-center">
+                <ActivityIndicator size="large" />
+                <Text className="mt-4">Checking your weather...</Text>
+            </View>
+        );
+    }
 
     if (!permission) {
         return (
@@ -242,7 +298,7 @@ export default function Selfie() {
                 {/* Progress dots and text */}
                 <View className="items-center mb-6">
                     <View className="flex-row mb-3">
-                        {WEATHER_TYPES.map((weather, index) => (
+                        {steps.length > 1 && steps.map((weather, index) => (
                             <View key={weather.key} className="mx-1">
                                 <LottieView
                                     source={weather.lottieSource}
@@ -253,9 +309,17 @@ export default function Selfie() {
                             </View>
                         ))}
                     </View>
-                    <Text className="text-base text-gray-600">
-                        {currentIndex + 1} of {WEATHER_TYPES.length}
-                    </Text>
+                    {steps.length > 1 ? (
+                        <Text className="text-base text-gray-600">
+                            {currentIndex + 1} of {steps.length}
+                        </Text>
+                    ) : (
+                        <Text className="text-base text-center text-gray-600">
+                            {mode === "signup"
+                                ? "This is how friends see you on days like today. You'll add other weather as it happens."
+                                : "Friends will see this whenever it's like this where you are."}
+                        </Text>
+                    )}
                 </View>
 
                 {/* Buttons */}
@@ -271,9 +335,7 @@ export default function Selfie() {
                 ) : (
                     <View className="py-4 w-full bg-gray-300 rounded-full">
                         <Text className="text-lg font-bold text-center text-gray-600">
-                            {currentIndex < WEATHER_TYPES.length - 1
-                                ? "Moving to next..."
-                                : "Saving..."}
+                            {!isLastStep ? "Moving to next..." : "Saving..."}
                         </Text>
                     </View>
                 )}

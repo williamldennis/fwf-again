@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { hasAnySelfie } from "../utils/selfies";
 import { pb, isAuthenticated } from "../utils/pocketbase";
 import {
     View,
@@ -148,17 +149,9 @@ export default function Login() {
                 return;
             }
 
-            const requiredSelfies = [
-                "sunny",
-                "cloudy",
-                "rainy",
-                "snowy",
-                "thunderstorm",
-            ];
-            const selfies = user.selfie_urls || {};
-            const hasAllSelfies = requiredSelfies.every(
-                (key) => selfies[key] && typeof selfies[key] === 'string' && selfies[key].trim().length > 0
-            );
+            // One selfie is enough to start (previously checked a field that
+            // doesn't exist, so everyone was sent back to the selfie screen).
+            const hasAllSelfies = hasAnySelfie(user);
             if (!hasAllSelfies) {
                 router.replace("/selfie");
             } else {
@@ -175,7 +168,7 @@ export default function Login() {
         setLoadingText("Signing in...");
 
         try {
-            await pb.collection('users').authWithPassword(email, password);
+            await pb.collection('users').authWithPassword(email.trim().toLowerCase(), password);
             setLoadingText("Signing in...");
             await checkPermissionsAndRedirect();
         } catch (error: any) {
@@ -197,17 +190,16 @@ export default function Login() {
         try {
             // Create user with initial profile data
             await pb.collection('users').create({
-                email,
+                email: email.trim().toLowerCase(),
                 password,
                 passwordConfirm: password,
-                points: 0,
                 total_xp: 0,
                 current_level: 1,
                 xp_to_next_level: 100,
             });
 
             // Automatically sign in after signup
-            await pb.collection('users').authWithPassword(email, password);
+            await pb.collection('users').authWithPassword(email.trim().toLowerCase(), password);
             router.replace("/phone-number-add");
         } catch (error: any) {
             alert(error.message || "An unexpected error occurred. Please try again.");

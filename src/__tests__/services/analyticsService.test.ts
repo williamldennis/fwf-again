@@ -51,8 +51,6 @@ describe('AnalyticsService', () => {
       expect(PostHog).toHaveBeenCalledWith('test-api-key', {
         host: 'https://test.posthog.com',
         captureAppLifecycleEvents: true,
-        captureDeepLinks: true,
-        recordScreenViews: true,
       });
     });
 

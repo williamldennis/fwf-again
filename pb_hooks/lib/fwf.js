@@ -170,8 +170,48 @@ function awardXP(app, userId, amount, actionType, description, context) {
 }
 
 // ---------------------------------------------------------------------------
+// Progression: one number (XP). Levels unlock plants and pots.
+// Mirrors src/utils/progression.ts on the app.
+// ---------------------------------------------------------------------------
+
+const BASE_HARVEST_XP = 20;
+
+/** Pots in a garden for its owner's level: 3, a 4th at level 5, a 5th at 10. */
+function potsForLevel(level) {
+    const l = Number(level) || 1;
+    return 3 + (l >= 5 ? 1 : 0) + (l >= 10 ? 1 : 0);
+}
+
+/** XP for harvesting: a base plus the plant's value (old harvest points). */
+function harvestXP(plant) {
+    return BASE_HARVEST_XP + (plant.getInt("harvest_points") || 0);
+}
+
+function unlockLevel(plant) {
+    return Math.max(1, plant.getInt("unlock_level") || 1);
+}
+
+// ---------------------------------------------------------------------------
 // Activity log
 // ---------------------------------------------------------------------------
+
+// Whether userId may plant in or harvest from ownerId's garden: their own, or
+// a friend in either direction (one has the other's phone number in contacts).
+function canTendGarden(app, userId, ownerId) {
+    if (!userId || !ownerId) return false;
+    if (userId === ownerId) return true;
+    const rows = arrayOf(new DynamicModel({ id: "" }));
+    app.db()
+        .newQuery(
+            `SELECT c.id FROM user_contacts c
+               JOIN users u ON u.phone_number = c.contact_phone AND u.phone_number != ''
+              WHERE (c.user = {:a} AND u.id = {:b}) OR (c.user = {:b} AND u.id = {:a})
+              LIMIT 1`
+        )
+        .bind({ a: userId, b: ownerId })
+        .all(rows);
+    return rows.length > 0;
+}
 
 function logActivity(app, fields) {
     const collection = app.findCollectionByNameOrId("garden_activities");
@@ -395,18 +435,162 @@ function isStale(record) {
     return !at || Date.now() - at.getTime() > weatherStaleMs();
 }
 
+// ---------------------------------------------------------------------------
+// Push notifications
+// ---------------------------------------------------------------------------
+
+/** Send Expo push messages in one request (Expo accepts up to 100 per call). */
+function sendPushes(app, messages) {
+    if (!messages || messages.length === 0) return;
+    const pushUrl = $os.getenv("EXPO_PUSH_API_URL") || "https://exp.host/--/api/v2/push/send";
+    for (let i = 0; i < messages.length; i += 100) {
+        const batch = messages.slice(i, i + 100);
+        try {
+            const res = $http.send({
+                url: pushUrl,
+                method: "POST",
+                headers: { "Content-Type": "application/json", Accept: "application/json" },
+                body: JSON.stringify(batch),
+                timeout: 10,
+            });
+            app.logger().info("[fwf] push batch sent", "count", batch.length, "status", res.statusCode);
+        } catch (err) {
+            app.logger().warn("[fwf] push batch failed", "count", batch.length, "error", String(err));
+        }
+    }
+}
+
+function plural(n, one, many) {
+    return n === 1 ? one : many;
+}
+
+/**
+ * Tell people when plants are ready to harvest: the garden owner, and the
+ * friend who planted it if that's someone else. One notification per person
+ * per run (grouped), and each plant is only announced once (ready_notified).
+ */
+function notifyReadyPlants(app) {
+    const ready = app.findRecordsByFilter(
+        "planted_plants",
+        "is_mature = true && ready_notified = false && harvested_at = ''",
+        "",
+        500,
+        0
+    );
+    if (ready.length === 0) return 0;
+
+    const users = {};
+    const plants = {};
+    const getUser = (id) => {
+        if (!id) return null;
+        if (users[id] === undefined) {
+            try {
+                users[id] = app.findRecordById("users", id);
+            } catch (_) {
+                users[id] = null;
+            }
+        }
+        return users[id];
+    };
+    const plantName = (id) => {
+        if (plants[id] === undefined) {
+            try {
+                plants[id] = app.findRecordById("plants", id).getString("name") || "plant";
+            } catch (_) {
+                plants[id] = "plant";
+            }
+        }
+        return plants[id];
+    };
+
+    // recipient id -> { own: [names], forFriends: { ownerId: [names] } }
+    const byRecipient = {};
+    const bucket = (id) => (byRecipient[id] = byRecipient[id] || { own: [], forFriends: {} });
+
+    for (const pp of ready) {
+        const ownerId = pp.getString("garden_owner");
+        const planterId = pp.getString("planter");
+        const name = plantName(pp.getString("plant"));
+        bucket(ownerId).own.push(name);
+        if (planterId && planterId !== ownerId) {
+            const b = bucket(planterId);
+            (b.forFriends[ownerId] = b.forFriends[ownerId] || []).push(name);
+        }
+    }
+
+    const messages = [];
+    for (const recipientId of Object.keys(byRecipient)) {
+        const user = getUser(recipientId);
+        const token = user ? user.getString("push_token") : "";
+        if (!token) continue;
+        const b = byRecipient[recipientId];
+        const friendIds = Object.keys(b.forFriends);
+        const friendCount = friendIds.reduce((n, id) => n + b.forFriends[id].length, 0);
+
+        let title;
+        let body;
+        if (b.own.length > 0 && friendCount === 0) {
+            title = "🌼 Ready to harvest";
+            body =
+                b.own.length === 1
+                    ? "Your " + b.own[0] + " is ready to harvest."
+                    : b.own.length + " plants in your garden are ready to harvest.";
+        } else if (b.own.length === 0 && friendIds.length === 1) {
+            const friend = getUser(friendIds[0]);
+            const friendName = (friend && friend.getString("full_name")) || "your friend";
+            const names = b.forFriends[friendIds[0]];
+            title = "🌼 Ready to harvest";
+            body =
+                names.length === 1
+                    ? "The " + names[0] + " you planted for " + friendName + " is ready."
+                    : names.length + " plants you planted for " + friendName + " are ready.";
+        } else {
+            const total = b.own.length + friendCount;
+            title = "🌼 " + total + " " + plural(total, "plant is", "plants are") + " ready";
+            body =
+                (b.own.length > 0 ? b.own.length + " in your garden" : "") +
+                (b.own.length > 0 && friendCount > 0 ? " and " : "") +
+                (friendCount > 0 ? friendCount + " you planted for friends" : "") +
+                ".";
+        }
+
+        messages.push({
+            to: token,
+            title: title,
+            body: body,
+            sound: "default",
+            priority: "high",
+            data: { type: "plants_ready" },
+        });
+    }
+
+    sendPushes(app, messages);
+
+    for (const pp of ready) {
+        pp.set("ready_notified", true);
+        app.save(pp);
+    }
+    return ready.length;
+}
+
 module.exports = {
     weatherBonus: weatherBonus,
     parseDate: parseDate,
     accumulateGrowth: accumulateGrowth,
     accumulateGarden: accumulateGarden,
     levelFromXP: levelFromXP,
+    potsForLevel: potsForLevel,
+    harvestXP: harvestXP,
+    unlockLevel: unlockLevel,
     xpToNextLevel: xpToNextLevel,
     awardXP: awardXP,
     logActivity: logActivity,
+    canTendGarden: canTendGarden,
     refreshUserWeather: refreshUserWeather,
     findUserWeather: findUserWeather,
     storedPayload: storedPayload,
     isStale: isStale,
     weatherStaleMs: weatherStaleMs,
+    notifyReadyPlants: notifyReadyPlants,
+    sendPushes: sendPushes,
 };

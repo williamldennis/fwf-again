@@ -1,3 +1,6 @@
+// @ts-nocheck -- expo-widgets is alpha and its JSX typings don't accept the
+// `style` props used here yet. Excluded from type checking until the widget
+// is ported to the modifiers API; verify the widget on a device.
 import { Text, VStack, HStack, Spacer } from "@expo/ui/swift-ui";
 import { createWidget, type WidgetEnvironment } from "expo-widgets";
 

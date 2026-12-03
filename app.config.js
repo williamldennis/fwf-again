@@ -4,7 +4,7 @@ export default ({ config }) => ({
     ...config,
     name: "fwf",
     slug: "fwf",
-    version: "1.0.20",
+    version: "1.0.21",
     orientation: "portrait",
     icon: "./assets/images/icon.png",
     scheme: "fwf",
@@ -21,12 +21,13 @@ export default ({ config }) => ({
             NSLocationWhenInUseUsageDescription:
                 "This app needs your location to show you the weather.",
             NSLocationAlwaysAndWhenInUseUsageDescription:
-                "This app needs your location to show you the weather even when the app is in the background.",
+                "Allow Always so your garden grows with your weather when you travel, even if the app is closed. We only check for big moves (about 1 km).",
             NSLocationAlwaysUsageDescription:
-                "This app needs your location to show your friends your weather even when the app is in the background.",
+                "Allow Always so your garden grows with your weather when you travel, even if the app is closed. We only check for big moves (about 1 km).",
             NSCameraUsageDescription: "This app needs your camera to take selfies.",
             ITSAppUsesNonExemptEncryption: false,
-            UIBackgroundModes: ["fetch"], // Enable background fetch for widget updates
+            // fetch: widget updates. location: report big moves with "Always" access.
+            UIBackgroundModes: ["fetch", "location"],
         },
     },
     android: {
@@ -51,6 +52,16 @@ export default ({ config }) => ({
     plugins: [
         "expo-router",
         "expo-notifications",
+        [
+            "expo-location",
+            {
+                isIosBackgroundLocationEnabled: true,
+                // No persistent notification on Android; updates arrive a few
+                // times an hour there, which is plenty for weather.
+                isAndroidBackgroundLocationEnabled: true,
+                isAndroidForegroundServiceEnabled: false,
+            },
+        ],
         [
             "expo-splash-screen",
             {

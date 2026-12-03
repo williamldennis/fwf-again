@@ -15,7 +15,7 @@ import { TimeCalculationService } from "../services/timeCalculationService";
 interface CardStackProps {
     weather: any;
     selfieUrls: Record<string, string> | null;
-    userPoints: number;
+    userLevel: number;
     currentUserId: string | null;
     plantedPlants: Record<string, any[]>;
     onPlantPress: (friendId: string, slotIdx: number) => void;
@@ -51,7 +51,7 @@ interface StackItem {
 export const CardStack: React.FC<CardStackProps> = ({
     weather,
     selfieUrls,
-    userPoints,
+    userLevel,
     currentUserId,
     plantedPlants,
     onPlantPress,
@@ -148,7 +148,7 @@ export const CardStack: React.FC<CardStackProps> = ({
                     <UserCard
                         weather={weather}
                         selfieUrls={selfieUrls}
-                        userPoints={userPoints}
+                        userLevel={userLevel}
                         currentUserId={currentUserId}
                         plantedPlants={plantedPlants}
                         onPlantPress={onPlantPress}
@@ -295,4 +295,6 @@ export const CardStack: React.FC<CardStackProps> = ({
     );
 };
 
-export default CardStack;
+// Skips re-rendering when the home screen's unrelated state (toasts, modals,
+// menus) changes; it only depends on the props above.
+export default React.memo(CardStack);

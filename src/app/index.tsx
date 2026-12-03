@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useEffect } from "react";
 import { View } from "react-native";
 import { pb, isAuthenticated, initAuth } from "../utils/pocketbase";
+import { hasAnySelfie } from "../utils/selfies";
 
 export default function Index() {
     useEffect(() => {
@@ -49,21 +50,9 @@ export default function Index() {
                     );
                     router.replace("/location-permission");
                 } else {
-                    // Check for file fields (selfie_sunny, selfie_cloudy, etc.)
-                    // This matches the check in selfie.tsx to avoid navigation bouncing
-                    const requiredSelfies = [
-                        "sunny",
-                        "cloudy",
-                        "rainy",
-                        "snowy",
-                        "thunderstorm",
-                    ];
-                    const hasAllSelfies = requiredSelfies.every((key) => {
-                        const fieldName = `selfie_${key}`;
-                        return user[fieldName] && user[fieldName].length > 0;
-                    });
-                    console.log("[Index] hasAllSelfies result:", hasAllSelfies);
-
+                    // One selfie (today's weather) is enough to start; the
+                    // rest are added when that weather happens.
+                    const hasAllSelfies = hasAnySelfie(user);
                     if (!hasAllSelfies) {
                         console.log(
                             "[Index] Missing selfies, redirecting to selfie"
