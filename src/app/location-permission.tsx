@@ -8,8 +8,7 @@ import {
     Image,
 } from "react-native";
 import { router } from "expo-router";
-import * as Location from "expo-location";
-import { pb } from "../utils/pocketbase";
+import { approveLocation } from "../services/locationOnboarding";
 import locationImg from "../../assets/images/location.png";
 
 export default function LocationPermission() {
@@ -17,44 +16,13 @@ export default function LocationPermission() {
 
     const handleApprove = async () => {
         setLoading(true);
-
-        // First request foreground permissions
-        const { status: foregroundStatus } =
-            await Location.requestForegroundPermissionsAsync();
-        if (foregroundStatus !== "granted") {
-            Alert.alert(
-                "Permission denied",
-                "You need to allow location access to continue."
-            );
-            setLoading(false);
-            return;
-        }
-
-        // Then request background permissions for "Always Allow" (optional)
-        const { status: backgroundStatus } =
-            await Location.requestBackgroundPermissionsAsync();
-
-        // Continue with foreground permissions even if background is denied
-        const location = await Location.getCurrentPositionAsync({});
-
-        const user = pb.authStore.model;
-        if (!user) {
-            Alert.alert("Could not get user info.");
-            setLoading(false);
-            return;
-        }
-
-        try {
-            await pb.collection("users").update(user.id, {
-                location_approved: true,
-                latitude: location.coords.latitude,
-                longitude: location.coords.longitude,
-            });
-            router.replace("/selfie");
-        } catch (error: any) {
-            Alert.alert("Failed to save location:", error.message);
-        }
+        const result = await approveLocation();
         setLoading(false);
+        if (result.ok) {
+            router.replace("/selfie");
+        } else {
+            Alert.alert(result.title, result.message);
+        }
     };
 
     return (

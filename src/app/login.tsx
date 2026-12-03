@@ -168,7 +168,7 @@ export default function Login() {
         setLoadingText("Signing in...");
 
         try {
-            await pb.collection('users').authWithPassword(email, password);
+            await pb.collection('users').authWithPassword(email.trim().toLowerCase(), password);
             setLoadingText("Signing in...");
             await checkPermissionsAndRedirect();
         } catch (error: any) {
@@ -190,7 +190,7 @@ export default function Login() {
         try {
             // Create user with initial profile data
             await pb.collection('users').create({
-                email,
+                email: email.trim().toLowerCase(),
                 password,
                 passwordConfirm: password,
                 total_xp: 0,
@@ -199,7 +199,7 @@ export default function Login() {
             });
 
             // Automatically sign in after signup
-            await pb.collection('users').authWithPassword(email, password);
+            await pb.collection('users').authWithPassword(email.trim().toLowerCase(), password);
             router.replace("/phone-number-add");
         } catch (error: any) {
             alert(error.message || "An unexpected error occurred. Please try again.");
