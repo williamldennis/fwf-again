@@ -14,7 +14,7 @@ migrate(
             !users.indexes.find((i) => i.includes("idx_users_phone_number"))
         ) {
             // Existing data can have two accounts on one number (test and
-            // re-created accounts). Keep the most recently updated account on
+            // re-created accounts). Keep the newest account (highest rowid; this users table has no "updated" column) on
             // each number and clear it from the others, or the index can't be
             // created and the server won't start.
             app.db()
@@ -24,7 +24,7 @@ migrate(
                         AND id NOT IN (
                             SELECT id FROM (
                                 SELECT id, ROW_NUMBER() OVER (
-                                    PARTITION BY phone_number ORDER BY updated DESC, id
+                                    PARTITION BY phone_number ORDER BY rowid DESC
                                 ) AS rn
                                 FROM users WHERE phone_number != ''
                             ) WHERE rn = 1
