@@ -193,7 +193,6 @@ export default function Login() {
                 email,
                 password,
                 passwordConfirm: password,
-                points: 0,
                 total_xp: 0,
                 current_level: 1,
                 xp_to_next_level: 100,

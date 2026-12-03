@@ -22,14 +22,14 @@ import * as Haptics from "expo-haptics";
 import { DateTime } from "luxon";
 import { pb } from "../utils/pocketbase";
 import { GardenService } from "../services/gardenService";
+import { harvestXP } from "../utils/progression";
 import { GrowthService } from "../services/growthService";
 import { TimeCalculationService } from "../services/timeCalculationService";
 
 export interface HarvestInfo {
     plantName: string;
-    harvestPoints: number;
-    /** Harvester's new points total, from the server */
-    points?: number;
+    /** XP the harvest paid, from the server */
+    harvestXP: number;
     plantedPlantId?: string;
     gardenOwnerId?: string;
 }
@@ -46,8 +46,9 @@ interface PlantDetailsModalProps {
         plantId: string,
         plantName: string,
         friendWeather: string,
-        friendId: string
-    ) => void; // Callback to award harvest XP (like planting XP)
+        friendId: string,
+        harvestXP: number
+    ) => void; // Harvest XP is awarded by the server; this shows it and checks achievements
 }
 
 export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
@@ -227,7 +228,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
             plantId: plant.id,
             plantName: plantName,
             plantData: plant.plant,
-            harvestPoints: plant.plant?.harvest_points,
+            harvestXP: harvestXP(plant.plant),
             fallbackPoints: 10,
         });
 
@@ -252,8 +253,8 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
             }));
 
             // One request: the server checks the plant is ready and not
-            // already harvested, awards the points and logs the activity.
-            let harvestResult: { points: number; harvestPoints: number };
+            // already harvested, awards the XP and logs the activity.
+            let harvestResult: { harvestXP: number };
             try {
                 harvestResult = await GardenService.harvestPlant(plant.id);
             } catch (harvestError: any) {
@@ -267,15 +268,14 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                 const harvestPlantId = plant.plant?.id || plant.plant_id || plant.id;
                 const friendId = plant.garden_owner;
 
-                onAwardHarvestXP(harvestPlantId, plantName, friendWeather, friendId);
+                onAwardHarvestXP(harvestPlantId, plantName, friendWeather, friendId, harvestResult.harvestXP);
             }
 
             // Call harvest callback to refresh data and trigger animation
             if (onHarvest) {
                 onHarvest({
                     plantName,
-                    harvestPoints: harvestResult.harvestPoints,
-                    points: harvestResult.points,
+                    harvestXP: harvestResult.harvestXP,
                     plantedPlantId: plant.id,
                     gardenOwnerId: plant.garden_owner,
                 });
@@ -480,7 +480,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                             )}
                             {/* Points value - always visible */}
                             <Text style={styles.harvestPointsText}>
-                                +{plant.plant?.harvest_points || 10} pts
+                                +{harvestXP(plant.plant)} XP
                             </Text>
                         </View>
                         {/* END TOP SECTION */}
@@ -624,7 +624,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                                     </Text>
                                     <Text style={styles.plantInfoPoints}>
                                         Harvest Points: +
-                                        {plant.plant?.harvest_points || 10} pts
+                                        {harvestXP(plant.plant)} XP
                                     </Text>
                                 </View>
                             </View>

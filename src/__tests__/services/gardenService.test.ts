@@ -35,8 +35,8 @@ describe('GardenService', () => {
   });
 
   describe('plantSeed', () => {
-    it('plants through the server route and attaches the plant for display', async () => {
-      (fwfApi as jest.Mock).mockResolvedValue({ plantedPlant: { id: 'pp1', slot: 2 }, points: 80 });
+    it('plants (free) through the server route and attaches the plant for display', async () => {
+      (fwfApi as jest.Mock).mockResolvedValue({ plantedPlant: { id: 'pp1', slot: 2 } });
       const rose = { id: 'rose', name: 'Rose' };
 
       const result = await GardenService.plantSeed({
@@ -47,7 +47,6 @@ describe('GardenService', () => {
       });
 
       expect(fwfApi).toHaveBeenCalledWith('plant', { gardenOwnerId: 'friend', slot: 2, plantId: 'rose' });
-      expect(result.points).toBe(80);
       expect(result.plantedPlant.expand.plant).toBe(rose);
     });
 
@@ -60,11 +59,19 @@ describe('GardenService', () => {
   });
 
   describe('harvestPlant', () => {
-    it('harvests through the server route', async () => {
-      (fwfApi as jest.Mock).mockResolvedValue({ points: 130, harvestPoints: 30, plantName: 'Rose' });
+    it('harvests through the server route, which pays XP', async () => {
+      const response = { harvestXP: 50, xp: { success: true, newTotalXP: 530, newLevel: 4, leveledUp: false }, plantName: 'Rose' };
+      (fwfApi as jest.Mock).mockResolvedValue(response);
       const result = await GardenService.harvestPlant('pp1');
       expect(fwfApi).toHaveBeenCalledWith('harvest', { plantedPlantId: 'pp1' });
-      expect(result).toEqual({ points: 130, harvestPoints: 30, plantName: 'Rose' });
+      expect(result).toEqual(response);
+    });
+
+    it("surfaces a locked plant's message", async () => {
+      (fwfApi as jest.Mock).mockRejectedValue({ response: { message: 'Pine Tree unlocks at level 10.' } });
+      await expect(
+        GardenService.plantSeed({ friendId: 'f', slotIdx: 0, plantId: 'pine', availablePlants: [] })
+      ).rejects.toThrow('unlocks at level 10');
     });
 
     it("surfaces the server's message", async () => {

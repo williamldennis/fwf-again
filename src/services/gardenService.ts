@@ -55,10 +55,10 @@ export class GardenService {
     }
 
     /**
-     * Plant a seed. The server checks the pot is free, charges the planting
-     * cost and logs the activity in one transaction.
-     * Returns the new planted plant (with its plant expanded) and the
-     * planter's new points total.
+     * Plant a seed (free). The server checks the plant is unlocked at the
+     * planter's level and the pot exists and is empty, plants it and logs the
+     * activity in one transaction. Returns the new planted plant with its
+     * plant expanded for display.
      */
     static async plantSeed({ friendId, slotIdx, plantId, availablePlants }: {
         friendId: string;
@@ -68,13 +68,12 @@ export class GardenService {
         availablePlants: any[];
     }) {
         try {
-            const result = await fwfApi<{ plantedPlant: any; points: number }>("plant", {
+            const result = await fwfApi<{ plantedPlant: any }>("plant", {
                 gardenOwnerId: friendId,
                 slot: slotIdx,
                 plantId,
             });
             return {
-                points: result.points,
                 plantedPlant: {
                     ...result.plantedPlant,
                     expand: {
@@ -90,11 +89,16 @@ export class GardenService {
 
     /**
      * Harvest a plant. The server confirms it's ready and not already
-     * harvested, awards the points and logs the activity in one transaction.
+     * harvested, awards the XP (20 + the plant's value) and logs the activity
+     * in one transaction.
      */
     static async harvestPlant(plantedPlantId: string) {
         try {
-            return await fwfApi<{ points: number; harvestPoints: number; plantName: string }>("harvest", {
+            return await fwfApi<{
+                harvestXP: number;
+                xp: { success: boolean; newTotalXP: number; newLevel: number; leveledUp: boolean };
+                plantName: string;
+            }>("harvest", {
                 plantedPlantId,
             });
         } catch (err: any) {
@@ -102,12 +106,4 @@ export class GardenService {
         }
     }
 
-    static async refreshUserPoints(userId: string) {
-        try {
-            const profile = await pb.collection("users").getOne(userId);
-            return profile?.points || 0;
-        } catch (error) {
-            return 0;
-        }
-    }
 }

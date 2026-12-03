@@ -6,7 +6,9 @@ import { GardenAreaProps, GrowthStage } from "../types/garden";
 import { GrowthService } from "../services/growthService";
 import DirtParticles from "./DirtParticles";
 
-const SLOT_COUNT = 3;
+const DEFAULT_POT_COUNT = 3;
+// Pots shrink a little as a garden grows so 4 or 5 still fit on one card.
+const potSizeFor = (count: number) => (count >= 5 ? 64 : count === 4 ? 76 : 90);
 
 // Simple image mapping - no complex preloading
 const plantStageImages: Record<string, Record<number, any>> = {
@@ -128,7 +130,9 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
         onPlantPress,
         isGardenFull,
         onPlantDetailsPress, // New callback for plant details
+        potCount = DEFAULT_POT_COUNT,
     } = props;
+    const potSize = potSizeFor(potCount);
 
     // State for dirt particle animation
     const [showParticles, setShowParticles] = useState(false);
@@ -222,7 +226,7 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
     });
 
     // Fill up to 3 slots with either a plant or null (for empty)
-    const slots = Array(SLOT_COUNT)
+    const slots = Array(potCount)
         .fill(null)
         .map((_, i) => slotMap[i] || null);
 
@@ -332,7 +336,7 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                         >
                             <Image
                                 source={emptyPotImg}
-                                style={{ width: 90, height: 90 }}
+                                style={{ width: potSize, height: potSize }}
                                 contentFit="contain"
                                 cachePolicy="memory-disk"
                                 priority="high"
@@ -385,7 +389,7 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                         >
                             <Image
                                 source={getPlantImage(plantName, stage)}
-                                style={{ width: 90, height: 90 }}
+                                style={{ width: potSize, height: potSize }}
                                 contentFit="contain"
                                 cachePolicy="memory-disk"
                                 priority="high"
@@ -411,9 +415,9 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                                     style={{
                                         position: "absolute",
                                         top: 0,
-                                        left: 10,
-                                        width: 70,
-                                        height: 70,
+                                        left: potSize * 0.11,
+                                        width: potSize * 0.78,
+                                        height: potSize * 0.78,
                                         justifyContent: "center",
                                         alignItems: "center",
                                     }}
@@ -423,8 +427,8 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                                         autoPlay
                                         loop
                                         style={{
-                                            width: 80,
-                                            height: 80,
+                                            width: potSize * 0.89,
+                                            height: potSize * 0.89,
                                         }}
                                     />
                                 </View>

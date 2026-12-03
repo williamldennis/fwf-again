@@ -4,6 +4,7 @@ import { View, Text, ScrollView, Dimensions, TouchableOpacity } from "react-nati
 import { Image } from "expo-image";
 import { resolveTimezone } from "../utils/weatherDisplay";
 import { pickSelfieUrl } from "../utils/selfies";
+import { potsForLevel } from "../utils/progression";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import LottieView from "lottie-react-native";
 import GardenArea from "./GardenArea";
@@ -269,7 +270,7 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                             {friend.contact_name || "Unknown"}
                         </Text>
 
-                        {/* Points and Level as subheader */}
+                        {/* Level as subheader */}
                         <View
                             style={{
                                 flexDirection: "row",
@@ -278,41 +279,6 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                 marginBottom: 20,
                             }}
                         >
-                            {/* Points */}
-                            <View
-                                style={{
-                                    flexDirection: "row",
-                                    alignItems: "center",
-                                    backgroundColor: "rgba(0, 122, 255, 0.1)",
-                                    paddingHorizontal: 12,
-                                    paddingVertical: 6,
-                                    borderRadius: 20,
-                                    minWidth: 60,
-                                    justifyContent: "center",
-                                }}
-                            >
-                                <Text
-                                    style={{
-                                        fontSize: 16,
-                                        fontWeight: "bold",
-                                        color: "#007AFF",
-                                        marginRight: 2,
-                                    }}
-                                >
-                                    {friend.points || 0}
-                                </Text>
-                                <Text
-                                    style={{
-                                        fontSize: 12,
-                                        fontWeight: "500",
-                                        color: "#007AFF",
-                                        opacity: 0.8,
-                                    }}
-                                >
-                                    pts
-                                </Text>
-                            </View>
-
                             {/* Level */}
                             <View
                                 style={{
@@ -430,8 +396,9 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                                     onPlantPress(friend.id, slotIdx)
                                 }
                                 onPlantDetailsPress={onPlantDetailsPress}
+                                potCount={potsForLevel(friend.current_level)}
                                 isGardenFull={
-                                    (plantedPlants[friend.id] || []).length >= 3
+                                    (plantedPlants[friend.id] || []).length >= potsForLevel(friend.current_level)
                                 }
                             />
                         </View>

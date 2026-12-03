@@ -170,6 +170,28 @@ function awardXP(app, userId, amount, actionType, description, context) {
 }
 
 // ---------------------------------------------------------------------------
+// Progression: one number (XP). Levels unlock plants and pots.
+// Mirrors src/utils/progression.ts on the app.
+// ---------------------------------------------------------------------------
+
+const BASE_HARVEST_XP = 20;
+
+/** Pots in a garden for its owner's level: 3, a 4th at level 5, a 5th at 10. */
+function potsForLevel(level) {
+    const l = Number(level) || 1;
+    return 3 + (l >= 5 ? 1 : 0) + (l >= 10 ? 1 : 0);
+}
+
+/** XP for harvesting: a base plus the plant's value (old harvest points). */
+function harvestXP(plant) {
+    return BASE_HARVEST_XP + (plant.getInt("harvest_points") || 0);
+}
+
+function unlockLevel(plant) {
+    return Math.max(1, plant.getInt("unlock_level") || 1);
+}
+
+// ---------------------------------------------------------------------------
 // Activity log
 // ---------------------------------------------------------------------------
 
@@ -539,6 +561,9 @@ module.exports = {
     accumulateGrowth: accumulateGrowth,
     accumulateGarden: accumulateGarden,
     levelFromXP: levelFromXP,
+    potsForLevel: potsForLevel,
+    harvestXP: harvestXP,
+    unlockLevel: unlockLevel,
     xpToNextLevel: xpToNextLevel,
     awardXP: awardXP,
     logActivity: logActivity,

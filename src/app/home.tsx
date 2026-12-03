@@ -28,6 +28,7 @@ import { useAvailablePlants } from "../hooks/useAvailablePlants";
 import { useXP } from "../hooks/useXP";
 import { useGardenRewards } from "../hooks/useGardenRewards";
 import { useStableCallback } from "../hooks/useStableCallback";
+import { isUnlocked, potsForLevel, unlockLevel } from "../utils/progression";
 import { useWeatherData, getBackgroundColor } from "../hooks/useWeatherData";
 import { XPService } from "../services/xpService";
 import XPToast from "../components/XPToast";
@@ -45,7 +46,6 @@ import DropdownMenu from "../components/DropdownMenu";
 import HeaderBar from "../components/HeaderBar";
 // SkeletonCard removed - using simple loading indicator instead to prevent UI jumping
 import AchievementDrawer from "../components/AchievementDrawer";
-import PointsInfoModal from "../components/PointsInfoModal";
 import WeatherModal from "../components/WeatherModal";
 import ActivityLogModal from "../components/ActivityLogModal";
 import GardenProfileModal from "../components/GardenProfileModal";
@@ -142,7 +142,6 @@ export default function Home() {
         profile: userProfile,
         weatherLoading: profileWeatherLoading,
         profileLoading,
-        updatePoints,
         refreshProfile,
     } = useUserProfile(currentUserId);
     // check if need to display friendsLoading in ui, when cached data is served while new data is being fetched 
@@ -283,12 +282,10 @@ export default function Home() {
     const [showHarvestSparkle, setShowHarvestSparkle] = useState(false);
     const [harvestSparklePosition, setHarvestSparklePosition] = useState({ x: 0, y: 0 });
     const [harvestedPlantName, setHarvestedPlantName] = useState("");
-    const [harvestedPlantPoints, setHarvestedPlantPoints] = useState(0);
+    const [harvestedPlantXP, setHarvestedPlantXP] = useState(0);
     // Store pot position when plant is tapped for sparkle animation origin
     const [lastTappedPotPosition, setLastTappedPotPosition] = useState<{ x: number; y: number } | null>(null);
 
-    // Points info modal state
-    const [showPointsInfoModal, setShowPointsInfoModal] = useState(false);
     const [activities, setActivities] = useState<GardenActivity[]>([]);
     const [hasNewActivity, setHasNewActivity] = useState(false);
     const handleNewActivity = useCallback((newActivity: GardenActivity) => {
@@ -713,28 +710,26 @@ export default function Home() {
         }
 
         // Quick local check for a friendly message; the server enforces it.
-        const plantingCost = selectedPlant.planting_cost || 0;
-        const currentPoints = userProfile?.points || 0;
-        if (currentPoints < plantingCost) {
+        const userLevel = xpData?.current_level || 1;
+        if (!isUnlocked(selectedPlant, userLevel)) {
             Alert.alert(
-                "Insufficient Points",
-                `You need ${plantingCost} points to plant ${selectedPlant.name}. You have ${currentPoints} points.`
+                "Not unlocked yet",
+                `${selectedPlant.name} unlocks at level ${unlockLevel(selectedPlant)}. You're level ${userLevel}.`
             );
             return;
         }
 
         try {
-            // One request: checks the pot, charges points, logs the activity.
-            const { plantedPlant, points } = await GardenService.plantSeed({
+            // One request: checks level and pot, plants (free), logs the activity.
+            const { plantedPlant } = await GardenService.plantSeed({
                 friendId,
                 slotIdx,
                 plantId,
                 availablePlants,
             });
 
-            // Show the new plant and balance right away, no refetch needed.
+            // Show the new plant right away, no refetch needed.
             upsertPlant(friendId, plantedPlant);
-            updatePoints(points).catch(() => {});
 
             // The garden owner's weather drives how fast it grows.
             const friendWeatherCondition =
@@ -745,7 +740,7 @@ export default function Home() {
             analytics.track("plant_planted", {
                 plant_type: selectedPlant.name,
                 plant_id: plantId,
-                planting_cost: plantingCost,
+                unlock_level: unlockLevel(selectedPlant),
                 garden_owner: friendId === user.id ? "self" : "friend",
                 weather_condition: friendWeatherCondition,
             });
@@ -815,7 +810,7 @@ export default function Home() {
 
     const handlePlantHarvested = async (harvestInfo: HarvestInfo) => {
         console.log(
-            "handlePlantHarvested called - updating points and gardens...",
+            "handlePlantHarvested called - updating XP and gardens...",
             harvestInfo
         );
 
@@ -828,13 +823,13 @@ export default function Home() {
 
         setHarvestSparklePosition(sparklePosition);
         setHarvestedPlantName(harvestInfo.plantName);
-        setHarvestedPlantPoints(harvestInfo.harvestPoints);
+        setHarvestedPlantXP(harvestInfo.harvestXP);
         setShowHarvestSparkle(true);
 
         // Show harvest success toast immediately
         setXpToastMessage(`Harvested ${harvestInfo.plantName}!`);
-        setXpToastSubtitle(`+${harvestInfo.harvestPoints} points`);
-        setXpToastAmount(undefined);
+        setXpToastSubtitle(undefined);
+        setXpToastAmount(harvestInfo.harvestXP);
         setShowXPToast(true);
 
         // Haptic feedback for successful harvest
@@ -847,13 +842,7 @@ export default function Home() {
         // Clear stored pot position
         setLastTappedPotPosition(null);
 
-        // Update user points after harvest
-        // The server returned the new balance; take the plant off screen locally.
-        if (currentUserId) {
-            updatePoints(harvestInfo.points).catch((error) => {
-                console.error("❌ Error updating points after harvest:", error);
-            });
-        }
+        // The server added the XP with the harvest; take the plant off screen locally.
         if (harvestInfo.gardenOwnerId && harvestInfo.plantedPlantId) {
             removePlant(harvestInfo.gardenOwnerId, harvestInfo.plantedPlantId);
         } else {
@@ -910,20 +899,6 @@ export default function Home() {
         setShowAchievementDrawer(false);
     };
 
-    // Points info modal handlers
-    const openPointsInfoModal = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {
-            // Ignore haptic errors
-        });
-        setShowPointsInfoModal(true);
-    };
-
-    const closePointsInfoModal = () => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {
-            // Ignore haptic errors
-        });
-        setShowPointsInfoModal(false);
-    };
 
     // Garden profile modal handlers
     const openGardenProfileModal = () => {
@@ -983,6 +958,26 @@ export default function Home() {
         setShowHarvestSparkle(false);
         // Toast is shown immediately in handlePlantHarvested, so no need to show it here
     };
+
+    // Level-ups are what unlock plants and pots, so say what just opened up.
+    const lastLevelRef = useRef<number | null>(null);
+    useEffect(() => {
+        const level = xpData?.current_level;
+        if (!level) return;
+        const previous = lastLevelRef.current;
+        lastLevelRef.current = level;
+        if (previous === null || level <= previous) return;
+
+        const unlocked: string[] = availablePlants
+            .filter((p: any) => unlockLevel(p) > previous && unlockLevel(p) <= level)
+            .map((p: any) => p.name);
+        if (potsForLevel(level) > potsForLevel(previous)) unlocked.push("a new pot");
+
+        setXpToastMessage(`Level ${level}!`);
+        setXpToastSubtitle(unlocked.length > 0 ? `Unlocked ${unlocked.join(", ")}` : undefined);
+        setXpToastAmount(undefined);
+        setShowXPToast(true);
+    }, [xpData?.current_level, availablePlants, setXpToastMessage, setXpToastSubtitle, setXpToastAmount, setShowXPToast]);
 
     // Stable handler identities so the memoized card stack doesn't re-render
     // every time a toast, modal or menu changes state.
@@ -1068,10 +1063,8 @@ export default function Home() {
                     }}
                 >
                     <HeaderBar
-                        points={userProfile?.points || 0}
                         onMenuPress={() => setShowMenu(true)}
                         onXPPress={openGardenProfileModal}
-                        onPointsPress={openGardenProfileModal}
                         onActivityLogPress={openActivityLogModal}
                         xpData={xpData}
                         hasNewActivity={hasNewActivity}
@@ -1132,7 +1125,7 @@ export default function Home() {
                 <CardStack
                         weather={weather}
                         selfieUrls={userProfile?.selfieUrls ?? null}
-                        userPoints={userProfile?.points || 0}
+                        userLevel={xpData?.current_level || 1}
                         currentUserId={currentUserId}
                         plantedPlants={plantedPlants}
                         onPlantPress={stablePlantPress}
@@ -1171,7 +1164,7 @@ export default function Home() {
                 weatherCondition={""}
                 plants={availablePlants}
                 loading={availablePlantsLoading}
-                userPoints={userProfile?.points || 0}
+                userLevel={xpData?.current_level || 1}
             />
 
             {/* PLANT DETAILS MODAL */}
@@ -1221,13 +1214,6 @@ export default function Home() {
                 />
             )}
 
-            {/* POINTS INFO MODAL */}
-            <PointsInfoModal
-                visible={showPointsInfoModal}
-                onClose={closePointsInfoModal}
-                currentPoints={userProfile?.points || 0}
-            />
-
             {/* WEATHER MODAL */}
             <WeatherModal
                 visible={showWeatherModal}
@@ -1255,7 +1241,6 @@ export default function Home() {
                     visible={showGardenProfileModal}
                     onClose={closeGardenProfileModal}
                     userId={currentUserId}
-                    currentPoints={userProfile?.points || 0}
                     xpData={xpData}
                     refreshTrigger={achievementRefreshTrigger}
                 />
