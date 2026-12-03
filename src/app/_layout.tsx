@@ -7,6 +7,8 @@ import { useSessionRefresh } from "../hooks/useSessionRefresh";
 import { analytics } from "../services/analyticsService";
 import { WidgetService } from "../services/widgetService";
 import { installRealtime } from "../services/realtime";
+// Defines the background location task so iOS can wake the app after a move.
+import "../services/backgroundLocation";
 import "../../global.css";
 
 // Live updates (gardens, friends' weather, activity) over PocketBase realtime.

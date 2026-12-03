@@ -9,6 +9,8 @@ import {
 } from "react-native";
 // expo-image keeps a memory + disk cache, so selfies don't re-download on every launch.
 import { Image } from "expo-image";
+import { pickSelfieUrl } from "../utils/selfies";
+import { potsForLevel } from "../utils/progression";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import LottieView from "lottie-react-native";
@@ -26,7 +28,8 @@ const USER_CACHE_KEY = 'user_profile_cache'; // can add userId to this if needed
 interface UserCardProps {
     weather: any;
     selfieUrls: Record<string, string> | null;
-    userPoints: number;
+    /** Signed-in player's level (sets how many pots their garden has) */
+    userLevel: number;
     currentUserId: string | null;
     plantedPlants: Record<string, any[]>;
     onPlantPress: (friendId: string, slotIdx: number) => void;
@@ -123,7 +126,7 @@ const formatUV = (uvi: number) => {
 export const UserCard: React.FC<UserCardProps> = ({
     weather,
     selfieUrls,
-    userPoints,
+    userLevel,
     currentUserId,
     plantedPlants,
     onPlantPress,
@@ -275,19 +278,11 @@ export const UserCard: React.FC<UserCardProps> = ({
                             cachePolicy="memory-disk"
                             transition={150}
                             source={{
+                                // Today's-weather selfie, else any they have
                                 uri:
-                                    (selfieUrls &&
-                                        weather &&
-                                        weather.weather &&
-                                        mapWeatherToSelfieKey(
-                                            weather.weather[0].main
-                                        )
-                                        ? selfieUrls[
-                                        mapWeatherToSelfieKey(
-                                            weather.weather[0].main
-                                        )
-                                        ]
-                                        : undefined) || cachedSelfieUrl || undefined
+                                    pickSelfieUrl(selfieUrls, weather?.weather?.[0]?.main) ||
+                                    cachedSelfieUrl ||
+                                    undefined
                             }}
                             style={{
                                 width: 100,
@@ -329,9 +324,10 @@ export const UserCard: React.FC<UserCardProps> = ({
                                     onPlantPress(currentUserId || "", slotIdx)
                                 }
                                 onPlantDetailsPress={onPlantDetailsPress}
+                                potCount={potsForLevel(userLevel)}
                                 isGardenFull={
                                     (plantedPlants[currentUserId || ""] || [])
-                                        .length >= 3
+                                        .length >= potsForLevel(userLevel)
                                 }
                             />
                         </View>
@@ -380,7 +376,7 @@ export const UserCard: React.FC<UserCardProps> = ({
                                         marginBottom: 16,
                                     }}
                                 >
-                                    Today's Hourly Forecast
+                                    Today&apos;s Hourly Forecast
                                 </Text>
                             <GestureDetector gesture={Gesture.Native()}>
                                 <ScrollView

@@ -526,7 +526,8 @@ export function useGardenRewards({
         plantId: string,
         plantName: string,
         friendWeather: string,
-        friendId: string
+        friendId: string,
+        harvestedXP: number = 0
     ) => {
         if (!currentUserId) {
             console.log("[XP] ❌ No currentUserId available for harvesting XP");
@@ -550,40 +551,11 @@ export function useGardenRewards({
             let xpBreakdown: string[] = [];
             let errors: string[] = [];
 
-            // 1. Award base XP for harvesting (20 XP)
-            try {
-                const baseXP = 20;
-                const baseResult = await XPService.awardXP(
-                    currentUserId,
-                    baseXP,
-                    "harvest_plant",
-                    `Harvested ${plantName}`,
-                    {
-                        plant_id: plantId,
-                        plant_name: plantName,
-                        weather_condition: friendWeather,
-                    }
-                );
-
-                if (baseResult.success) {
-                    totalXP += baseXP;
-                    xpBreakdown.push(`+${baseXP} XP for harvesting`);
-                    console.log("[XP] ✅ Base harvesting XP awarded:", baseXP);
-                } else {
-                    const errorMsg = `Base XP failed: ${baseResult.error}`;
-                    errors.push(errorMsg);
-                    console.error(
-                        "[XP] ❌ Failed to award base harvesting XP:",
-                        baseResult.error
-                    );
-                }
-            } catch (error) {
-                const errorMsg = `Base XP exception: ${error instanceof Error ? error.message : "Unknown error"}`;
-                errors.push(errorMsg);
-                console.error(
-                    "[XP] ❌ Exception awarding base harvesting XP:",
-                    error
-                );
+            // 1. The server already awarded the harvest XP atomically with the
+            //    harvest (20 + the plant's value); show it, don't award it again.
+            if (harvestedXP > 0) {
+                totalXP += harvestedXP;
+                xpBreakdown.push(`+${harvestedXP} XP for harvesting`);
             }
 
             // 2. Check for achievements

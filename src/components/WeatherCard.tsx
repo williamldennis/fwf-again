@@ -50,7 +50,7 @@ export const WeatherCard: React.FC<WeatherCardProps> = ({
                     </Text>
                     <View style={styles.weatherDescription}>
                         <Text style={styles.weatherText}>
-                            It's{" "}
+                            It&apos;s{" "}
                             {getWeatherDisplayName(
                                 currentWeather?.weather?.[0]?.main || "Clear"
                             )}{" "}

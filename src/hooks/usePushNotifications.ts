@@ -23,10 +23,16 @@ export function usePushNotifications(userId: string | null) {
     // Handle taps on notifications (foreground, background, or cold start).
     useEffect(() => {
         responseListener.current =
-            Notifications.addNotificationResponseReceivedListener(() => {
-                // MVP: garden-activity taps land the user on their home garden.
-                // (Deep-linking straight to the activity log is a follow-up.)
-                router.replace("/home");
+            Notifications.addNotificationResponseReceivedListener((response) => {
+                const type = response?.notification?.request?.content?.data?.type;
+                // "Bob planted in your garden" opens the activity log. navigate()
+                // (not replace) so an open home screen isn't torn down and
+                // reloaded from scratch.
+                if (type === "garden_activity") {
+                    router.navigate("/home?open=activity");
+                } else {
+                    router.navigate("/home");
+                }
             });
 
         return () => {

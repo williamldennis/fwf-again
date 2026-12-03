@@ -37,32 +37,11 @@ jest.mock('expo-router', () => ({
   }
 }));
 
-// Mock PocketBase
-jest.mock('./src/utils/pocketbase', () => ({
-  pb: {
-    authStore: {
-      isValid: true,
-      model: { id: 'test-user-id' },
-      token: 'test-token',
-      clear: jest.fn(),
-      onChange: jest.fn(),
-    },
-    collection: jest.fn(() => ({
-      getOne: jest.fn().mockResolvedValue({ id: 'test-id' }),
-      getList: jest.fn().mockResolvedValue({ items: [], totalItems: 0 }),
-      getFullList: jest.fn().mockResolvedValue([]),
-      create: jest.fn().mockResolvedValue({ id: 'new-id' }),
-      update: jest.fn().mockResolvedValue({ id: 'test-id' }),
-      delete: jest.fn().mockResolvedValue(true),
-    })),
-  },
-  initAuth: jest.fn().mockResolvedValue(null),
-  clearAuth: jest.fn().mockResolvedValue(undefined),
-  getSelfieUrls: jest.fn(() => ({})),
-}));
-
-// Mock environment variables
-process.env.EXPO_PUBLIC_OPENWEATHER_API_KEY = 'test-api-key';
+// Mock PocketBase (shared, inspectable mock; see test/mocks/pocketbase.js)
+jest.mock('./src/utils/pocketbase', () => require('./test/mocks/pocketbase'));
+beforeEach(() => {
+  require('./test/mocks/pocketbase').resetPocketBaseMock();
+});
 
 // Mock fetch
 global.fetch = jest.fn();
@@ -116,8 +95,10 @@ jest.mock('luxon', () => ({
     now: jest.fn(() => ({
       setZone: jest.fn(() => ({
         hour: 12
-      }))
-    }))
+      })),
+      toISODate: jest.fn(() => '2026-12-03')
+    })),
+    local: jest.fn(() => ({ zoneName: 'America/New_York' }))
   }
 }));
 

@@ -19,6 +19,7 @@ describe('TimeCalculationService - Simple Tests', () => {
       rainy: 0.8
     },
     image_path: '/plants/sunflower',
+    planting_cost: 0,
     harvest_points: 10,
     created_at: '2024-01-01T00:00:00Z'
   };
