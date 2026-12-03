@@ -50,7 +50,16 @@ export default function PhoneNumberAdd() {
             });
             router.replace("/name-input");
         } catch (error: any) {
-            Alert.alert("Failed to save phone number:", error.message);
+            // The server keeps one account per number (unique index).
+            const code = error?.response?.data?.phone_number?.code;
+            if (code === "validation_not_unique") {
+                Alert.alert(
+                    "Number already in use",
+                    "This phone number is on another Fair Weather Friends account. Sign in to that account instead, or use a different number."
+                );
+            } else {
+                Alert.alert("Couldn't save your phone number", error?.message || "Please try again.");
+            }
         }
         setLoading(false);
     };
