@@ -1,4 +1,5 @@
 import { pb } from "../utils/pocketbase";
+import { subscribeToRecords } from "./realtime";
 
 export interface GardenActivity {
   id: string;
@@ -21,8 +22,6 @@ export interface ActivityLogResponse {
   hasMore?: boolean;
 }
 
-// Store active subscriptions for cleanup
-const activeSubscriptions: Map<string, () => void> = new Map();
 
 export class ActivityService {
   /**
@@ -184,81 +183,33 @@ export class ActivityService {
   }
 
   /**
-   * Subscribe to real-time activity updates
-   * Note: PocketBase real-time uses EventSource (SSE) which isn't available in React Native
-   * We disable subscriptions to avoid errors - users can pull-to-refresh instead
+   * Live activity for a user's garden (and things they did), filtered on the
+   * server. Each caller gets its own subscription; call the returned
+   * unsubscribe() to remove only that one.
    */
   static subscribeToActivities(
     gardenOwnerId: string,
     onActivity: (activity: GardenActivity) => void
   ) {
-    // Skip real-time subscriptions in React Native (EventSource not supported)
-    if (typeof EventSource === 'undefined') {
-      console.log(`[ActivityService] Skipping subscription - EventSource not available in React Native`);
-      return {
-        unsubscribe: () => {} // No-op
-      };
-    }
-
-    console.log(`[ActivityService] Subscribing to activities for user: ${gardenOwnerId}`);
-
-    // Unsubscribe from any existing subscription for this user
-    this.unsubscribeFromActivities(gardenOwnerId);
-
-    // Subscribe to all changes on garden_activities
-    // PocketBase doesn't support filter-based subscriptions like Supabase,
-    // so we filter on the client side
-    pb.collection('garden_activities').subscribe('*', (e) => {
-      if (e.action === 'create') {
-        const record = e.record;
-
-        // Filter: only process if this affects the user's garden or they're the actor
-        if (record.garden_owner === gardenOwnerId || record.actor === gardenOwnerId) {
-          console.log('[ActivityService] New activity received:', record);
-
-          const activity: GardenActivity = {
-            id: record.id,
-            garden_owner: record.garden_owner,
-            actor: record.actor,
-            activity_type: record.activity_type,
-            plant: record.plant,
-            planted_plant: record.planted_plant,
-            plant_name: record.plant_name,
-            actor_name: record.actor_name,
-            created: record.created,
-          };
-
-          onActivity(activity);
-        }
+    const unsubscribe = subscribeToRecords<any>(
+      'garden_activities',
+      pb.filter('garden_owner = {:id} || actor = {:id}', { id: gardenOwnerId }),
+      (action, record) => {
+        if (action !== 'create') return;
+        onActivity({
+          id: record.id,
+          garden_owner: record.garden_owner,
+          actor: record.actor,
+          activity_type: record.activity_type,
+          plant: record.plant,
+          planted_plant: record.planted_plant,
+          plant_name: record.plant_name,
+          actor_name: record.actor_name,
+          created: record.created,
+        });
       }
-    });
-
-    // Store the cleanup function
-    activeSubscriptions.set(gardenOwnerId, () => {
-      pb.collection('garden_activities').unsubscribe('*');
-    });
-
-    // Return a subscription-like object for compatibility
-    return {
-      unsubscribe: () => this.unsubscribeFromActivities(gardenOwnerId)
-    };
+    );
+    return { unsubscribe };
   }
 
-  /**
-   * Unsubscribe from real-time updates
-   */
-  static unsubscribeFromActivities(gardenOwnerId: string) {
-    // Skip if EventSource not available (React Native)
-    if (typeof EventSource === 'undefined') {
-      return;
-    }
-
-    console.log(`[ActivityService] Unsubscribing from activities for garden: ${gardenOwnerId}`);
-
-    const cleanup = activeSubscriptions.get(gardenOwnerId);
-    if (cleanup) {
-      cleanup();
-      activeSubscriptions.delete(gardenOwnerId);
-    }
-  }
 }

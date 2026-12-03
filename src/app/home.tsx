@@ -52,6 +52,7 @@ import { GrowthService } from "../services/growthService";
 import { TimeCalculationService } from "../services/timeCalculationService";
 import { HourlyForGraph, WeatherService } from "../services/weatherService";
 import { toDisplayWeather } from "../utils/weatherDisplay";
+import { isRealtimeConnected } from "../services/realtime";
 import { ContactsService, Friend } from "../services/contactsService";
 import FiveDayForecast from "../components/FiveDayForecast";
 import { analytics } from "../services/analyticsService";
@@ -1131,7 +1132,9 @@ export default function Home() {
             // current weather.
             growthIntervalRef.current = setInterval(
                 () => {
-                    if (AppState.currentState === "active") {
+                    // With live updates connected, changes already arrive as
+                    // they happen; this is only the fallback.
+                    if (AppState.currentState === "active" && !isRealtimeConnected()) {
                         updateGrowthRef.current();
                     }
                 },
@@ -1264,7 +1267,7 @@ export default function Home() {
                 handleNewActivity
             );
             return () => {
-                ActivityService.unsubscribeFromActivities(currentUserId);
+                subscription.unsubscribe();
             };
         }
     }, [currentUserId]);

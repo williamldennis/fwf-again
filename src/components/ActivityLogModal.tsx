@@ -154,7 +154,7 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
             );
 
             return () => {
-                ActivityService.unsubscribeFromActivities(currentUserId);
+                subscription.unsubscribe();
             };
         }
     }, [visible, currentUserId, handleNewActivity]);

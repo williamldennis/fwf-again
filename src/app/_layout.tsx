@@ -6,7 +6,11 @@ import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { useSessionRefresh } from "../hooks/useSessionRefresh";
 import { analytics } from "../services/analyticsService";
 import { WidgetService } from "../services/widgetService";
+import { installRealtime } from "../services/realtime";
 import "../../global.css";
+
+// Live updates (gardens, friends' weather, activity) over PocketBase realtime.
+installRealtime();
 
 export default function RootLayout() {
     // Initialize session refresh functionality
