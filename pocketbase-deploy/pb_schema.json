@@ -275,6 +275,12 @@
         "type": "date",
         "required": false,
         "options": {}
+      },
+      {
+        "name": "ready_notified",
+        "type": "bool",
+        "required": false,
+        "options": {}
       }
     ]
   },

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { hasAnySelfie } from "../utils/selfies";
 import { pb, isAuthenticated } from "../utils/pocketbase";
 import {
     View,
@@ -148,17 +149,9 @@ export default function Login() {
                 return;
             }
 
-            const requiredSelfies = [
-                "sunny",
-                "cloudy",
-                "rainy",
-                "snowy",
-                "thunderstorm",
-            ];
-            const selfies = user.selfie_urls || {};
-            const hasAllSelfies = requiredSelfies.every(
-                (key) => selfies[key] && typeof selfies[key] === 'string' && selfies[key].trim().length > 0
-            );
+            // One selfie is enough to start (previously checked a field that
+            // doesn't exist, so everyone was sent back to the selfie screen).
+            const hasAllSelfies = hasAnySelfie(user);
             if (!hasAllSelfies) {
                 router.replace("/selfie");
             } else {

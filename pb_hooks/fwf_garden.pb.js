@@ -121,6 +121,13 @@ cronAdd("fwf_weather_and_growth", "*/15 * * * *", () => {
             $app.logger().error("[fwf] cron: growth failed", "user", ownerId, "error", String(err));
         }
     }
+
+    // 3. "Ready to harvest" pushes for plants that just matured
+    try {
+        fwf.notifyReadyPlants($app);
+    } catch (err) {
+        $app.logger().error("[fwf] cron: ready notifications failed", "error", String(err));
+    }
 });
 
 // ---------------------------------------------------------------------------

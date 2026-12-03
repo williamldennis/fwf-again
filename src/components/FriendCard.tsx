@@ -3,6 +3,7 @@ import { View, Text, ScrollView, Dimensions, TouchableOpacity } from "react-nati
 // expo-image keeps a memory + disk cache, so selfies don't re-download on every launch.
 import { Image } from "expo-image";
 import { resolveTimezone } from "../utils/weatherDisplay";
+import { pickSelfieUrl } from "../utils/selfies";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import LottieView from "lottie-react-native";
 import GardenArea from "./GardenArea";
@@ -350,8 +351,8 @@ export const FriendCard: React.FC<FriendCardProps> = ({
                             try {
                                 // Proper selfie validation like SelfieIndicator
                                 if (friend.selfie_urls && friend.weather_condition) {
-                                    const weatherKey = mapWeatherToSelfieKey(friend.weather_condition);
-                                    const selfieUrl = friend.selfie_urls[weatherKey];
+                                    // Today's-weather selfie, else any they have
+                                    const selfieUrl = pickSelfieUrl(friend.selfie_urls, friend.weather_condition);
                                     if (selfieUrl && typeof selfieUrl === 'string') {
                                         return (
                                             <Image

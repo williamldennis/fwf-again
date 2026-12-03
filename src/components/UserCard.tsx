@@ -9,6 +9,7 @@ import {
 } from "react-native";
 // expo-image keeps a memory + disk cache, so selfies don't re-download on every launch.
 import { Image } from "expo-image";
+import { pickSelfieUrl } from "../utils/selfies";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import LottieView from "lottie-react-native";
@@ -275,19 +276,11 @@ export const UserCard: React.FC<UserCardProps> = ({
                             cachePolicy="memory-disk"
                             transition={150}
                             source={{
+                                // Today's-weather selfie, else any they have
                                 uri:
-                                    (selfieUrls &&
-                                        weather &&
-                                        weather.weather &&
-                                        mapWeatherToSelfieKey(
-                                            weather.weather[0].main
-                                        )
-                                        ? selfieUrls[
-                                        mapWeatherToSelfieKey(
-                                            weather.weather[0].main
-                                        )
-                                        ]
-                                        : undefined) || cachedSelfieUrl || undefined
+                                    pickSelfieUrl(selfieUrls, weather?.weather?.[0]?.main) ||
+                                    cachedSelfieUrl ||
+                                    undefined
                             }}
                             style={{
                                 width: 100,

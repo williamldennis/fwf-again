@@ -54,6 +54,72 @@ const getPlantImage = (plantName: string, stage: GrowthStage) => {
 
 const emptyPotImg = require("../../assets/images/plants/empty_pot.png");
 
+const WEATHER_EMOJI: Record<string, string> = {
+    clear: "☀️",
+    clouds: "☁️",
+    rain: "🌧️",
+    drizzle: "🌦️",
+    mist: "🌫️",
+    fog: "🌫️",
+    haze: "🌫️",
+    snow: "❄️",
+    thunderstorm: "⛈️",
+};
+
+function formatMultiplier(bonus: number): string {
+    if (Math.abs(bonus - 0.5) < 0.01) return "½×";
+    const rounded = Math.round(bonus * 10) / 10;
+    return `${rounded}×`;
+}
+
+/**
+ * Small chip on a growing plant showing how today's weather (in this garden)
+ * changes its speed: "☀️ 2×" faster, "🌧️ ½×" slower.
+ */
+const WeatherSpeedChip: React.FC<{ plant: any; weatherCondition: string }> = ({ plant, weatherCondition }) => {
+    if (!plant || !weatherCondition) return null;
+    const bonus = GrowthService.getWeatherBonus(plant, weatherCondition);
+    const emoji = WEATHER_EMOJI[weatherCondition.toLowerCase()] || "🌤️";
+    const faster = bonus > 1.01;
+    const slower = bonus < 0.99;
+    const label = faster
+        ? `Growing ${formatMultiplier(bonus)} faster in today's weather`
+        : slower
+          ? `Growing slower (${formatMultiplier(bonus)}) in today's weather`
+          : "Growing at normal speed in today's weather";
+    return (
+        <View
+            accessible
+            accessibilityLabel={label}
+            style={{
+                position: "absolute",
+                top: -4,
+                right: -6,
+                flexDirection: "row",
+                alignItems: "center",
+                paddingVertical: 2,
+                paddingHorizontal: 6,
+                borderRadius: 999,
+                backgroundColor: faster ? "#E8F5E9" : slower ? "#FFF3E0" : "rgba(255,255,255,0.9)",
+                borderWidth: 1,
+                borderColor: faster ? "#66BB6A" : slower ? "#FFA726" : "#DDD",
+            }}
+        >
+            <Text style={{ fontSize: 10 }}>{emoji}</Text>
+            <Text
+                style={{
+                    fontSize: 10,
+                    fontWeight: "700",
+                    marginLeft: 2,
+                    color: faster ? "#2E7D32" : slower ? "#E65100" : "#555",
+                }}
+            >
+                {formatMultiplier(bonus)}
+            </Text>
+        </View>
+    );
+};
+
 export const GardenArea: React.FC<GardenAreaProps> = (props) => {
     const {
         gardenOwnerId,
@@ -335,6 +401,10 @@ export const GardenArea: React.FC<GardenAreaProps> = (props) => {
                                     );
                                 }}
                             />
+                            {/* How today's weather here is changing its speed */}
+                            {stage < 5 && expandedPlant && (
+                                <WeatherSpeedChip plant={expandedPlant} weatherCondition={weatherCondition} />
+                            )}
                             {/* Shining stars animation for mature plants */}
                             {stage === 5 && (
                                 <View

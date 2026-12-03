@@ -40,6 +40,7 @@ import UserCard from "../components/UserCard";
 import FriendCard from "../components/FriendCard";
 import AddFriendsCard from "../components/AddFriendsCard";
 import CardStack from "../components/CardStack";
+import SelfiePrompt from "../components/SelfiePrompt";
 import DropdownMenu from "../components/DropdownMenu";
 import HeaderBar from "../components/HeaderBar";
 // SkeletonCard removed - using simple loading indicator instead to prevent UI jumping
@@ -1120,6 +1121,12 @@ export default function Home() {
                             </Text>
                         </View>
                     )}
+
+                {/* Invite a selfie for today's weather if they don't have one yet */}
+                <SelfiePrompt
+                    selfieUrls={userProfile ? userProfile.selfieUrls || {} : null}
+                    weatherCondition={weather?.weather?.[0]?.main}
+                />
 
                 {/* Always show UI - data populates progressively */}
                 <CardStack

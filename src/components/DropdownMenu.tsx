@@ -61,7 +61,7 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = ({
                         <TouchableOpacity
                             onPress={() => {
                                 onClose();
-                                router.replace("/selfie");
+                                router.push("/selfie?all=1");
                             }}
                             style={{
                                 paddingVertical: 12,
