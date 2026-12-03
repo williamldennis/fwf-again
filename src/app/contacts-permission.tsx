@@ -3,16 +3,10 @@ import { View, Text, Button, Alert, Image, TouchableOpacity, StyleSheet } from '
 import { router } from 'expo-router';
 import * as Contacts from 'expo-contacts';
 import { pb } from '../utils/pocketbase';
-import { parsePhoneNumberFromString, CountryCode } from 'libphonenumber-js';
+import { ContactsService } from '../services/contactsService';
+// Resolved by Metro to contacts@3x.png
+// eslint-disable-next-line import/no-unresolved
 import contactsImg from '../../assets/images/contacts.png';
-
-const BATCH_SIZE = 200;
-
-type ContactRow = {
-    user: string;
-    contact_phone: string;
-    contact_name?: string;
-};
 
 export default function ContactsPermission() {
     const [loading, setLoading] = useState(false);
@@ -23,8 +17,6 @@ export default function ContactsPermission() {
         setProgress(0);
         const { status } = await Contacts.requestPermissionsAsync();
         if (status === 'granted') {
-            const { data } = await Contacts.getContactsAsync({ fields: [Contacts.Fields.PhoneNumbers, Contacts.Fields.Name] });
-
             const user = pb.authStore.model;
             if (!user) {
                 Alert.alert('Could not get user info.');
@@ -32,76 +24,17 @@ export default function ContactsPermission() {
                 return;
             }
 
-            // Fetch user's country code from profile (default to 'US')
-            let userCountryCode: CountryCode = 'US' as CountryCode;
-            try {
-                const profile = await pb.collection('users').getOne(user.id);
-                if (profile && profile.country_code) {
-                    userCountryCode = profile.country_code as CountryCode;
-                }
-            } catch (error) {
-                console.warn('Could not fetch user profile for country code:', error);
+            // Normalizes numbers and uploads them in a single request.
+            setProgress(30);
+            const result = await ContactsService.refreshContacts();
+            if (!result.success) {
+                console.warn('[Contacts] Upload issue:', result.error);
             }
-
-            // Prepare rows for bulk insert
-            const rows: ContactRow[] = [];
-            data.forEach(contact => {
-                (contact.phoneNumbers || []).forEach(pn => {
-                    if (pn.number) {
-                        // Normalize to E.164 using libphonenumber-js
-                        let e164 = null;
-                        try {
-                            // Use user's country code as default
-                            const phoneNumber = parsePhoneNumberFromString(pn.number, userCountryCode);
-                            if (phoneNumber && phoneNumber.isValid()) {
-                                e164 = phoneNumber.number; // E.164 format
-                            }
-                        } catch (e) {
-                            // Ignore invalid numbers
-                        }
-                        if (e164) {
-                            rows.push({
-                                user: user.id,
-                                contact_phone: e164,
-                                contact_name: contact.name,
-                            });
-                        }
-                    }
-                });
-            });
-
-            console.log(`Total contacts to upload: ${rows.length}`);
-            console.log(`Sample contacts:`, rows.slice(0, 5));
-
-            // Clear old contacts first
-            try {
-                const existingContacts = await pb.collection('user_contacts').getFullList({
-                    filter: `user = "${user.id}"`,
-                });
-                for (const contact of existingContacts) {
-                    await pb.collection('user_contacts').delete(contact.id);
-                }
-            } catch (deleteError) {
-                console.warn('Could not clear old contacts:', deleteError);
-            }
-
-            // Batch insert
-            for (let i = 0; i < rows.length; i += BATCH_SIZE) {
-                const batch = rows.slice(i, i + BATCH_SIZE);
-                for (const contactRow of batch) {
-                    try {
-                        await pb.collection('user_contacts').create(contactRow);
-                    } catch (createError) {
-                        console.warn('Could not create contact:', createError);
-                    }
-                }
-                setProgress(Math.min(100, Math.round(((i + BATCH_SIZE) / rows.length) * 100)));
-            }
+            setProgress(100);
 
             // Mark contacts approved
             await pb.collection('users').update(user.id, {
                 contacts_approved: true,
-                contacts_count: data.length
             });
 
             router.replace('/location-permission');

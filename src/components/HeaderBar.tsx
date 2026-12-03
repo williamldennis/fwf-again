@@ -3,10 +3,8 @@ import { View, Text, TouchableOpacity, StyleSheet } from "react-native";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 
 interface HeaderBarProps {
-    points: number;
     onMenuPress: () => void;
     onXPPress?: () => void;
-    onPointsPress?: () => void;
     onActivityLogPress?: () => void;
     xpData?: {
         total_xp: number;
@@ -18,10 +16,8 @@ interface HeaderBarProps {
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
-    points,
     onMenuPress,
     onXPPress,
-    onPointsPress,
     onActivityLogPress,
     xpData,
     hasNewActivity,
@@ -37,30 +33,30 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 <Text style={styles.menuIcon}>☰</Text>
             </TouchableOpacity>
 
-            {/* Right side - XP and Points display */}
+            {/* Right side - level + progress, then activity */}
             <View style={styles.rightContainer}>
-                {/* XP Display */}
+                {/* XP is the one number to follow: level and progress to the next */}
                 {xpData && (
                     <TouchableOpacity
                         style={styles.xpContainer}
                         onPress={onXPPress}
                         activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Level ${xpData.current_level}, ${xpData.xp_to_next_level} XP to the next level`}
                     >
                         <Text style={styles.xpText}>
                             Level {xpData.current_level}
                         </Text>
+                        <View style={styles.xpTrack}>
+                            <View
+                                style={[
+                                    styles.xpFill,
+                                    { width: `${Math.max(0, Math.min(100, xpData.xp_progress || 0))}%` },
+                                ]}
+                            />
+                        </View>
                     </TouchableOpacity>
                 )}
-
-                {/* Points Display */}
-                <TouchableOpacity
-                    style={styles.pointsContainer}
-                    onPress={onPointsPress}
-                    activeOpacity={0.7}
-                >
-                    <Text style={styles.pointsText}>{points}</Text>
-                    <Text style={styles.pointsLabel}>pts</Text>
-                </TouchableOpacity>
 
                 {/* Activity Log Button */}
                 <TouchableOpacity
@@ -112,27 +108,18 @@ const styles = StyleSheet.create({
         color: "#007AFF",
         fontWeight: "600",
     },
-    pointsContainer: {
-        flexDirection: "row",
-        alignItems: "center",
-        backgroundColor: "rgba(0, 122, 255, 0.1)",
-        paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 20,
-        minWidth: 60,
-        justifyContent: "center",
+    xpTrack: {
+        marginTop: 3,
+        height: 3,
+        width: "100%",
+        borderRadius: 2,
+        backgroundColor: "rgba(0, 0, 0, 0.1)",
+        overflow: "hidden",
     },
-    pointsText: {
-        fontSize: 16,
-        fontWeight: "bold",
-        color: "#007AFF",
-        marginRight: 2,
-    },
-    pointsLabel: {
-        fontSize: 12,
-        fontWeight: "500",
-        color: "#007AFF",
-        opacity: 0.8,
+    xpFill: {
+        height: 3,
+        borderRadius: 2,
+        backgroundColor: "#34C759",
     },
     rightContainer: {
         flexDirection: "row",
@@ -147,7 +134,7 @@ const styles = StyleSheet.create({
         borderRadius: 16,
         minWidth: 70,
         justifyContent: "center",
-        flexDirection: "row",
+        flexDirection: "column",
     },
     xpText: {
         fontSize: 16,

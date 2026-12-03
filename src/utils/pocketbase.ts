@@ -39,44 +39,91 @@ pb.authStore.onChange(async (token, model) => {
 });
 
 /**
- * Initialize auth from AsyncStorage on app startup
- * Call this in your app's root component or _layout.tsx
+ * True when the server rejected the session itself (expired/revoked token or
+ * deleted user), as opposed to a network failure. Only then do we log out.
  */
-export async function initAuth(): Promise<boolean> {
-    isInitializing = true;
-    try {
-        const saved = await AsyncStorage.getItem('pb_auth');
-        console.log('[PocketBase] Checking saved auth:', !!saved);
+function isAuthRejection(err: any): boolean {
+    const status = err?.status;
+    return status === 401 || status === 403 || status === 404;
+}
 
-        if (saved) {
-            const { token, model } = JSON.parse(saved);
-            console.log('[PocketBase] Restoring auth for:', model?.id);
-            pb.authStore.save(token, model);
+let lastRefreshAt = 0;
+let refreshInFlight: Promise<void> | null = null;
 
-            // Verify the token is still valid
-            if (pb.authStore.isValid) {
-                try {
-                    await pb.collection('users').authRefresh();
-                    console.log('[PocketBase] Auth refreshed successfully');
-                    isInitializing = false;
-                    return true;
-                } catch (err) {
-                    console.log('[PocketBase] Auth refresh failed, clearing:', err);
-                    // Token expired or invalid, clear it
-                    pb.authStore.clear();
-                    await AsyncStorage.removeItem('pb_auth');
-                    isInitializing = false;
-                    return false;
-                }
+/**
+ * Refresh the auth token and user record in the background. Throttled, and a
+ * network failure never logs the user out (they keep using the cached session).
+ */
+export function refreshAuthInBackground(minIntervalMs = 10 * 60 * 1000): Promise<void> {
+    if (!pb.authStore.isValid) return Promise.resolve();
+    if (refreshInFlight) return refreshInFlight;
+    if (Date.now() - lastRefreshAt < minIntervalMs) return Promise.resolve();
+
+    refreshInFlight = pb
+        .collection('users')
+        .authRefresh()
+        .then(() => {
+            lastRefreshAt = Date.now();
+        })
+        .catch(async (err) => {
+            if (isAuthRejection(err)) {
+                console.log('[PocketBase] Session rejected by server, signing out');
+                await clearAuth();
+            } else {
+                console.log('[PocketBase] Auth refresh skipped (offline?):', err?.message);
             }
-        }
-        isInitializing = false;
-        return false;
-    } catch (error) {
-        console.error('[PocketBase] Error initializing auth:', error);
-        isInitializing = false;
-        return false;
+        })
+        .finally(() => {
+            refreshInFlight = null;
+        });
+    return refreshInFlight;
+}
+
+let initPromise: Promise<boolean> | null = null;
+
+/**
+ * Restore the saved session on app startup.
+ *
+ * Resolves as soon as the session is read from the device (no network wait),
+ * so the first screen can route immediately; the token/user refresh happens in
+ * the background. Safe to call from several places: it only runs once.
+ */
+export function initAuth(): Promise<boolean> {
+    if (!initPromise) {
+        initPromise = (async () => {
+            isInitializing = true;
+            try {
+                const saved = await AsyncStorage.getItem('pb_auth');
+                if (saved) {
+                    const { token, model } = JSON.parse(saved);
+                    pb.authStore.save(token, model);
+                }
+            } catch (error) {
+                console.error('[PocketBase] Error restoring auth:', error);
+            } finally {
+                isInitializing = false;
+            }
+
+            if (!pb.authStore.isValid) {
+                if (pb.authStore.token) await clearAuth();
+                return false;
+            }
+
+            refreshAuthInBackground(0);
+            return true;
+        })();
     }
+    return initPromise;
+}
+
+/**
+ * Call one of the app's server routes (pb_hooks/fwf_garden.pb.js).
+ */
+export function fwfApi<T = any>(path: string, body?: Record<string, any>): Promise<T> {
+    return pb.send<T>(`/api/fwf/${path}`, {
+        method: body ? 'POST' : 'GET',
+        ...(body ? { body } : {}),
+    });
 }
 
 /**

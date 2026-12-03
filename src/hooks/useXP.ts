@@ -13,7 +13,7 @@ export const useXP = (userId: string | null): UseXPReturn => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const fetchXP = useCallback(async () => {
+  const fetchXP = useCallback(async (useCached = false) => {
     if (!userId) {
       setXpData(null);
       setError(null);
@@ -24,7 +24,7 @@ export const useXP = (userId: string | null): UseXPReturn => {
     setError(null);
 
     try {
-      const data = await XPService.getUserXP(userId);
+      const data = await XPService.getUserXP(userId, { useCached });
       setXpData(data);
     } catch (err) {
       console.error('[useXP] Error fetching XP data:', err);
@@ -39,7 +39,7 @@ export const useXP = (userId: string | null): UseXPReturn => {
   }, [fetchXP]);
 
   useEffect(() => {
-    fetchXP();
+    fetchXP(true);
   }, [fetchXP]);
 
   return {

@@ -44,49 +44,79 @@ export class GrowthService {
   }
 
   /**
+   * Growth-hours a plant has banked by `at` (default now).
+   *
+   * The server keeps a running total (growth_hours as of growth_updated_at),
+   * crediting each stretch of time at the garden owner's weather during it.
+   * On the phone we add the time since the last sync at the owner's CURRENT
+   * weather, so the garden visibly speeds up or slows down as the weather
+   * changes without ever jumping backwards.
+   *
+   * Plants from before growth tracking existed fall back to the original model
+   * (all elapsed time at the current weather).
+   */
+  static getGrowthHours(
+    plantedPlant: Partial<PlantedPlant> & { growth_hours?: number; growth_updated_at?: string },
+    plant: Plant,
+    weatherCondition: string,
+    at?: Date
+  ): number {
+    const bonus = this.getWeatherBonus(plant, weatherCondition || '');
+    const syncedAt = plantedPlant?.growth_updated_at;
+    const banked = plantedPlant?.growth_hours;
+
+    if (syncedAt && typeof banked === 'number' && isFinite(banked)) {
+      const sinceSync = TimeCalculationService.getHoursBetween(syncedAt, at ?? new Date());
+      return banked + sinceSync * bonus;
+    }
+
+    const plantedAt = plantedPlant?.planted_at || '';
+    const elapsed = at
+      ? TimeCalculationService.getHoursBetween(plantedAt, at)
+      : TimeCalculationService.getTimeElapsedHours(plantedAt);
+    return elapsed * bonus;
+  }
+
+  /**
    * Calculate the current growth stage and progress for a plant
    */
   static calculateGrowthStage(
     plantedPlant: PlantedPlant,
     plant: Plant,
-    friendWeather: string
+    friendWeather: string,
+    at?: Date
   ): GrowthCalculation {
-    // Use TimeCalculationService for consistent time calculations
-    const hoursElapsed = TimeCalculationService.getTimeElapsedHours(plantedPlant.planted_at);
-    const weatherBonus = this.getWeatherBonus(plant, friendWeather);
-    const adjustedHours = hoursElapsed * weatherBonus;
-    
-    // TESTING: Accelerate growth to 5 minutes (0.083 hours) for faster testing
-    //  const totalGrowthHours = 0.083; // 5 minutes instead of plant.growth_time_hours
-    const totalGrowthHours = plant.growth_time_hours; // ORIGINAL: Use actual plant growth time
-    
+    const totalGrowthHours = plant?.growth_time_hours || 24;
+    const growthHours = this.getGrowthHours(plantedPlant, plant, friendWeather, at);
+
+    // The server marks plants mature once they've banked enough growth;
+    // never show a mature plant as un-ripening if the weather turns.
+    const serverMature = (plantedPlant as any)?.is_mature === true;
+
     // Calculate progress percentage (0-100)
-    const progress = Math.min(100, (adjustedHours / totalGrowthHours) * 100);
-    
+    const progress = serverMature ? 100 : Math.min(100, (growthHours / totalGrowthHours) * 100);
+
     // Determine current stage based on progress
     let stage: GrowthStage = 1;
     let shouldAdvance = false;
-    
+
     if (progress >= 0) stage = 2; // Dirt (immediate after planting)
     if (progress >= 20) stage = 3; // Sprout
     if (progress >= 40) stage = 4; // Adolescent
     if (progress >= 100) stage = 5; // Mature (only at 100% - ready to harvest)
-    
+
     // Check if plant should advance to next stage
-    const currentStageProgress = this.getStageProgress(stage);
     const nextStageProgress = this.getStageProgress((stage + 1) as GrowthStage);
-    
+
     if (progress >= nextStageProgress && stage < 5) {
       shouldAdvance = true;
     }
-    
-    const result = {
+
+    return {
       stage,
       progress: Math.round(progress), // Whole percentages
       shouldAdvance
     };
-    
-    return result;
   }
 
   /**

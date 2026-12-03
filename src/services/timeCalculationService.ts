@@ -3,50 +3,64 @@ import { GrowthService } from './growthService';
 
 export class TimeCalculationService {
   /**
-   * Calculate time elapsed since planting in hours
+   * Hours between a PocketBase timestamp and `to` (default now), never negative.
    */
-  static getTimeElapsedHours(plantedAt: string): number {
-    if (!plantedAt) {
+  static getHoursBetween(from: string, to: Date = new Date()): number {
+    if (!from) {
       return 0;
     }
 
-    // PocketBase timestamps are already in ISO format with timezone
-    // Don't append 'Z' as PocketBase already includes it
-    const plantedDate = new Date(plantedAt);
-    const currentDate = new Date();
-
-    // Check for invalid date
-    if (isNaN(plantedDate.getTime())) {
-      console.warn('[TimeCalculationService] Invalid planted_at date:', plantedAt);
+    // PocketBase timestamps look like "2026-07-03 19:33:20.123Z"
+    const fromDate = new Date(String(from).replace(' ', 'T'));
+    if (isNaN(fromDate.getTime())) {
       return 0;
     }
 
-    const timeElapsed = currentDate.getTime() - plantedDate.getTime();
-    const hoursElapsed = timeElapsed / (1000 * 60 * 60);
-
-    return Math.max(0, hoursElapsed);
+    return Math.max(0, (to.getTime() - fromDate.getTime()) / (1000 * 60 * 60));
   }
 
   /**
-   * Calculate time to maturity - how much real time is left
+   * Calculate time elapsed since planting in hours
+   */
+  static getTimeElapsedHours(plantedAt: string): number {
+    return this.getHoursBetween(plantedAt);
+  }
+
+  /**
+   * Real hours left until a plant is ready, if the current weather holds.
+   * Accepts the planted_plants record (preferred: uses banked growth) or, for
+   * older callers, just its planted_at timestamp.
    */
   static getTimeToMaturity(
-    plantedAt: string,
+    plantedPlantOrPlantedAt: string | PlantedPlant | Record<string, any>,
     plant: Plant,
     friendWeather: string
   ): number {
     if (!plant || !plant.growth_time_hours) {
-      console.warn('[TimeCalculationService] Missing plant or growth_time_hours:', plant);
       return 0;
     }
 
-    const hoursElapsed = this.getTimeElapsedHours(plantedAt);
+    const plantedPlant =
+      typeof plantedPlantOrPlantedAt === 'string'
+        ? { planted_at: plantedPlantOrPlantedAt }
+        : plantedPlantOrPlantedAt;
+
+    if ((plantedPlant as any)?.is_mature === true) {
+      return 0;
+    }
+
     const weatherBonus = GrowthService.getWeatherBonus(plant, friendWeather);
+    // Same model as GrowthService.getGrowthHours: banked growth from the server
+    // plus time since the last sync at the current weather.
+    const banked = (plantedPlant as any)?.growth_hours;
+    const syncedAt = (plantedPlant as any)?.growth_updated_at;
+    const grown =
+      syncedAt && typeof banked === 'number' && isFinite(banked)
+        ? banked + this.getHoursBetween(syncedAt) * weatherBonus
+        : this.getTimeElapsedHours((plantedPlant as any)?.planted_at || '') * weatherBonus;
+    const remainingGrowth = plant.growth_time_hours - grown;
 
-    const totalRealTimeNeeded = plant.growth_time_hours / weatherBonus;
-    const remainingRealTime = totalRealTimeNeeded - hoursElapsed;
-
-    return Math.max(0, remainingRealTime);
+    return Math.max(0, remainingGrowth / weatherBonus);
   }
 
   /**
@@ -57,14 +71,14 @@ export class TimeCalculationService {
     plant: Plant,
     friendWeather: string
   ): number {
-    return this.getTimeToMaturity(plantedPlant.planted_at, plant, friendWeather);
+    return this.getTimeToMaturity(plantedPlant, plant, friendWeather);
   }
 
   /**
    * Get formatted time string (e.g., "2 hours", "1 day")
    */
   static getFormattedTimeToMaturity(
-    plantedAt: string,
+    plantedAt: string | PlantedPlant | Record<string, any>,
     plant: Plant,
     friendWeather: string
   ): string {

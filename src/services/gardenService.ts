@@ -1,5 +1,4 @@
-import { pb } from "../utils/pocketbase";
-import { GrowthService } from "./growthService";
+import { pb, fwfApi } from "../utils/pocketbase";
 
 export class GardenService {
     static async fetchAvailablePlants() {
@@ -11,7 +10,7 @@ export class GardenService {
 
     static async fetchPlantedPlants(friendId: string) {
         const plants = await pb.collection("planted_plants").getFullList({
-            filter: `garden_owner = "${friendId}" && harvested_at = null`,
+            filter: pb.filter("garden_owner = {:owner} && harvested_at = null", { owner: friendId }),
             expand: "plant",
             sort: "-planted_at",
         });
@@ -22,8 +21,14 @@ export class GardenService {
         if (userIds.length === 0) return {};
 
         // Build filter for multiple user IDs
-        const idFilters = userIds.map(id => `garden_owner = "${id}"`).join(' || ');
-        const filter = `(${idFilters}) && harvested_at = null`;
+        const params: Record<string, string> = {};
+        const idFilters = userIds
+            .map((id, i) => {
+                params[`id${i}`] = id;
+                return `garden_owner = {:id${i}}`;
+            })
+            .join(" || ");
+        const filter = pb.filter(`(${idFilters}) && harvested_at = null`, params);
 
         const allPlants = await pb.collection("planted_plants").getFullList({
             filter,
@@ -40,104 +45,65 @@ export class GardenService {
         return plantsByUser;
     }
 
+    /**
+     * Growth is credited on the server now (pb_hooks/fwf_garden.pb.js): it
+     * accumulates at each garden owner's weather and marks plants mature.
+     * Kept as a no-op so older call sites keep working.
+     */
     static async updatePlantGrowth() {
-        // Get all planted plants that aren't mature
-        const allPlantedPlants = await pb.collection("planted_plants").getFullList({
-            filter: "is_mature = false",
-            expand: "plant",
-        });
-
-        if (!allPlantedPlants || allPlantedPlants.length === 0) return;
-
-        // Group plants by garden owner
-        const plantsByGarden = new Map<string, any[]>();
-        allPlantedPlants.forEach((plant) => {
-            const gardenOwnerId = plant.garden_owner;
-            if (!plantsByGarden.has(gardenOwnerId)) {
-                plantsByGarden.set(gardenOwnerId, []);
-            }
-            plantsByGarden.get(gardenOwnerId)!.push(plant);
-        });
-
-        // Update each garden's plants
-        for (const [gardenOwnerId, plants] of plantsByGarden) {
-            // Get the garden owner's current weather
-            let weatherCondition = "clear";
-            try {
-                const gardenOwner = await pb.collection("users").getOne(gardenOwnerId);
-                weatherCondition = gardenOwner?.weather_condition || "clear";
-            } catch (error) {
-                console.error(`[GardenService] Error fetching garden owner ${gardenOwnerId}:`, error);
-            }
-
-            for (const plantedPlant of plants) {
-                const plant = plantedPlant.expand?.plant;
-                if (!plant) continue;
-
-                const growthCalculation = GrowthService.calculateGrowthStage(
-                    plantedPlant,
-                    plant,
-                    weatherCondition
-                );
-
-                const isMature =
-                    growthCalculation.stage === 5 &&
-                    growthCalculation.progress >= 100;
-
-                if (isMature !== plantedPlant.is_mature) {
-                    await pb.collection("planted_plants").update(plantedPlant.id, {
-                        is_mature: isMature
-                    });
-                }
-            }
-        }
+        return;
     }
 
-    static async plantSeed({ friendId, slotIdx, plantId, userId, availablePlants }: {
+    /**
+     * Plant a seed (free). The server checks the plant is unlocked at the
+     * planter's level and the pot exists and is empty, plants it and logs the
+     * activity in one transaction. Returns the new planted plant with its
+     * plant expanded for display.
+     */
+    static async plantSeed({ friendId, slotIdx, plantId, availablePlants }: {
         friendId: string;
         slotIdx: number;
         plantId: string;
-        userId: string;
+        userId?: string;
         availablePlants: any[];
     }) {
-        // Check if slot is already occupied
-        const slotPlants = await pb.collection("planted_plants").getFullList({
-            filter: `garden_owner = "${friendId}" && slot = ${slotIdx} && harvested_at = null`,
-        });
-
-        if (slotPlants && slotPlants.length > 0) {
-            throw new Error("Slot Occupied");
-        }
-
-        // Plant the seed
-        const plantedPlant = await pb.collection("planted_plants").create({
-            garden_owner: friendId,
-            planter: userId,
-            plant: plantId,
-            planted_at: new Date().toISOString(),
-            current_stage: 2,
-            is_mature: false,
-            slot: slotIdx,
-        });
-
-        // Return in PocketBase expand structure format
-        const newPlant = {
-            ...plantedPlant,
-            expand: {
-                plant: availablePlants.find((p: any) => p.id === plantId),
-            },
-        };
-
-        return newPlant;
-    }
-
-    static async refreshUserPoints(userId: string) {
         try {
-            const profile = await pb.collection("users").getOne(userId);
-            return profile?.points || 0;
-        } catch (error) {
-            console.error("[GardenService] Error fetching user points:", error);
-            return 0;
+            const result = await fwfApi<{ plantedPlant: any }>("plant", {
+                gardenOwnerId: friendId,
+                slot: slotIdx,
+                plantId,
+            });
+            return {
+                plantedPlant: {
+                    ...result.plantedPlant,
+                    expand: {
+                        plant: availablePlants.find((p: any) => p.id === plantId),
+                    },
+                },
+            };
+        } catch (err: any) {
+            // Surface the server's message ("This pot is already occupied.", etc.)
+            throw new Error(err?.response?.message || err?.message || "Failed to plant seed");
         }
     }
+
+    /**
+     * Harvest a plant. The server confirms it's ready and not already
+     * harvested, awards the XP (20 + the plant's value) and logs the activity
+     * in one transaction.
+     */
+    static async harvestPlant(plantedPlantId: string) {
+        try {
+            return await fwfApi<{
+                harvestXP: number;
+                xp: { success: boolean; newTotalXP: number; newLevel: number; leveledUp: boolean };
+                plantName: string;
+            }>("harvest", {
+                plantedPlantId,
+            });
+        } catch (err: any) {
+            throw new Error(err?.response?.message || err?.message || "Failed to harvest");
+        }
+    }
+
 }

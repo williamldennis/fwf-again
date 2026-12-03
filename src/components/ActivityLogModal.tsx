@@ -12,9 +12,8 @@ import {
 import { Image } from "expo-image";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-// @ts-ignore
-import { DateTime } from "luxon";
-import { ActivityService, GardenActivity } from "../services/activityService";
+import { ActivityService, GardenActivity, mergeActivities } from "../services/activityService";
+import { timeAgo, parsePocketBaseDate } from "../utils/time";
 
 interface ActivityLogModalProps {
     visible: boolean;
@@ -83,13 +82,20 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
                 }
 
                 if (result.success && result.activities) {
+                    // Live updates shift the server's pages, so the next page
+                    // can repeat an item: merge by id instead of appending.
                     if (append) {
-                        setActivities((prev) => [
-                            ...prev,
-                            ...result.activities!,
-                        ]);
+                        setActivities((prev) => mergeActivities(prev, result.activities!));
                     } else {
-                        setActivities(result.activities);
+                        // Keep anything that arrived live while this page loaded.
+                        const page0 = result.activities;
+                        const newestOnPage = parsePocketBaseDate(page0[0]?.created) ?? 0;
+                        setActivities((prev) =>
+                            mergeActivities(
+                                page0,
+                                prev.filter((a) => (parsePocketBaseDate(a.created) ?? 0) > newestOnPage)
+                            )
+                        );
                     }
                     setHasMore(result.hasMore || false);
                     setCurrentPage(page);
@@ -111,12 +117,13 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
         [currentUserId]
     );
 
-    // Load more activities
+    // Load more activities (not while the first page is still loading:
+    // an empty list fires onEndReached immediately)
     const loadMore = useCallback(() => {
-        if (!loadingMore && hasMore) {
+        if (!loading && !loadingMore && hasMore && activities.length > 0) {
             loadActivities(currentPage + 1, true);
         }
-    }, [loadingMore, hasMore, currentPage, loadActivities]);
+    }, [loading, loadingMore, hasMore, activities.length, currentPage, loadActivities]);
 
     // Refresh activities
     const onRefresh = useCallback(() => {
@@ -124,19 +131,15 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
         loadActivities(0, false);
     }, [loadActivities]);
 
-    // Handle new activity from real-time subscription
-    const handleNewActivity = useCallback((newActivity: GardenActivity) => {
-        setActivities((prev) => [newActivity, ...prev]);
-    }, []);
+    // Live updates come from the home screen's subscription through
+    // `activities` (a second subscription here showed every new item twice).
 
-    // Update last_checked_activity_at for user
+    // Mark everything shown as seen, using the newest item's server time.
+    const newestCreated = activities[0]?.created ?? null;
     useEffect(() => {
-        const updateLastChecked = async () => {
-            if (!visible || !currentUserId) return;
-            await ActivityService.setLastCheckedActivityAt(currentUserId);
-        }
-        updateLastChecked();
-    }, [visible, currentUserId]);
+        if (!visible || !currentUserId) return;
+        ActivityService.setLastCheckedActivityAt(currentUserId, newestCreated);
+    }, [visible, currentUserId, newestCreated]);
 
     // Load initial data
     useEffect(() => {
@@ -144,20 +147,6 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
             loadActivities(0, false);
         }
     }, [visible, currentUserId, loadActivities]);
-
-    // Set up real-time subscription
-    useEffect(() => {
-        if (visible && currentUserId) {
-            const subscription = ActivityService.subscribeToActivities(
-                currentUserId,
-                handleNewActivity
-            );
-
-            return () => {
-                ActivityService.unsubscribeFromActivities(currentUserId);
-            };
-        }
-    }, [visible, currentUserId, handleNewActivity]);
 
     // Handle close
     const handleClose = () => {
@@ -202,64 +191,8 @@ export const ActivityLogModal: React.FC<ActivityLogModalProps> = ({
         }
     };
 
-    // Format timestamp
-    const formatTimestamp = (timestamp: string | undefined) => {
-        if (!timestamp) {
-            // Don't log every time - it's expected for old records
-            return "";  // Return empty string instead of "recently"
-        }
-
-        try {
-            // PocketBase uses "2024-01-15 12:30:45.123Z" format (space instead of T)
-            // Convert to ISO format for parsing
-            const isoTimestamp = timestamp.replace(' ', 'T');
-
-            // Parse as UTC, then convert to local for comparison
-            let date = DateTime.fromISO(isoTimestamp, { zone: "utc" });
-
-            // If that fails, try parsing as SQL format
-            if (!date.isValid) {
-                date = DateTime.fromSQL(timestamp, { zone: "utc" });
-            }
-
-            // If still invalid, try JavaScript Date
-            if (!date.isValid) {
-                const jsDate = new Date(isoTimestamp);
-                if (!isNaN(jsDate.getTime())) {
-                    date = DateTime.fromJSDate(jsDate, { zone: "utc" });
-                }
-            }
-
-            if (!date.isValid) {
-                console.log("[ActivityLogModal] formatTimestamp: Invalid date -", timestamp, "reason:", date.invalidReason);
-                return "recently";
-            }
-
-            // Convert to local timezone for comparison
-            const localDate = date.toLocal();
-            const now = DateTime.now();
-
-            // Calculate difference in various units
-            const diffMs = now.toMillis() - localDate.toMillis();
-            const diffMinutes = diffMs / (1000 * 60);
-            const diffHours = diffMs / (1000 * 60 * 60);
-            const diffDays = diffMs / (1000 * 60 * 60 * 24);
-
-            // Handle very recent activities (within 1 minute)
-            if (diffMinutes < 1) {
-                return "just now";
-            } else if (diffMinutes < 60) {
-                return `${Math.round(diffMinutes)}m ago`;
-            } else if (diffHours < 24) {
-                return `${Math.round(diffHours)}h ago`;
-            } else {
-                return `${Math.round(diffDays)}d ago`;
-            }
-        } catch (err) {
-            console.error("[ActivityLogModal] formatTimestamp error:", err, "timestamp:", timestamp);
-            return "recently";
-        }
-    };
+    // Format timestamp ("5m ago"); PocketBase times use a space, not a "T"
+    const formatTimestamp = (timestamp: string | undefined) => timeAgo(timestamp);
 
     // Get plant image for activity
     const getPlantImage = (plantName: string) => {

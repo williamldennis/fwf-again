@@ -1,7 +1,6 @@
 import * as Contacts from "expo-contacts";
 import { parsePhoneNumberFromString, CountryCode } from "libphonenumber-js";
-import { pb, getSelfieUrls } from "../utils/pocketbase";
-import { WeatherDataType, WeatherService } from "./weatherService";
+import { pb, getSelfieUrls, fwfApi } from "../utils/pocketbase";
 
 export interface Contact {
     contact_phone: string;
@@ -11,6 +10,7 @@ export interface Contact {
 export interface Friend {
     id: string;
     phone_number: string;
+    full_name?: string;
     weather_temp: number;
     weather_condition: string;
     weather_icon: string;
@@ -36,16 +36,8 @@ export class ContactsService {
                 return { success: false, contactCount: 0, error: "Could not get user info." };
             }
 
-            // Fetch user's country code from profile (default to 'US')
-            let userCountryCode: CountryCode = "US" as CountryCode;
-            try {
-                const profile = await pb.collection("users").getOne(user.id);
-                if (profile && profile.country_code) {
-                    userCountryCode = profile.country_code as CountryCode;
-                }
-            } catch (error) {
-                console.warn("Could not fetch user profile for country code:", error);
-            }
+            // Country code for normalizing local numbers (default to 'US')
+            const userCountryCode = ((user as any).country_code || "US") as CountryCode;
 
             // Get contacts from device
             let contacts;
@@ -73,19 +65,10 @@ export class ContactsService {
             const rows = this.processContacts(contacts, userCountryCode);
             console.log(`Processing ${rows.length} valid phone numbers from ${contacts.length} contacts`);
 
-            // Save to database
-            const saveResult = await this.saveContactsToDatabase(user.id, rows);
+            // Save to database (one request; the server replaces the list atomically)
+            const saveResult = await this.saveContactsToDatabase(rows, contacts.length);
             if (!saveResult.success) {
                 return { success: false, contactCount: 0, error: saveResult.error };
-            }
-
-            // Update profile with new contact count
-            try {
-                await pb.collection("users").update(user.id, {
-                    contacts_count: contacts.length
-                });
-            } catch (updateError) {
-                console.warn("Could not update contact count:", updateError);
             }
 
             return { success: true, contactCount: contacts.length };
@@ -134,46 +117,17 @@ export class ContactsService {
     }
 
     /**
-     * Save contacts to database with batching
+     * Replace the user's saved contacts on the server in one request.
      */
-    private static async saveContactsToDatabase(userId: string, contacts: Contact[]): Promise<{ success: boolean; error?: string }> {
+    private static async saveContactsToDatabase(contacts: Contact[], deviceCount: number): Promise<{ success: boolean; error?: string }> {
         try {
-            // Clear old contacts
-            try {
-                const existingContacts = await pb.collection("user_contacts").getFullList({
-                    filter: `user = "${userId}"`,
-                });
-
-                // Delete existing contacts in batches
-                for (const contact of existingContacts) {
-                    await pb.collection("user_contacts").delete(contact.id);
-                }
-            } catch (deleteError) {
-                console.warn("Could not clear old contacts:", deleteError);
-            }
-
-            // Insert new contacts in batches
-            const BATCH_SIZE = 200;
-            for (let i = 0; i < contacts.length; i += BATCH_SIZE) {
-                const batch = contacts.slice(i, i + BATCH_SIZE);
-
-                // Create contacts one by one (PocketBase doesn't have batch insert)
-                for (const contact of batch) {
-                    try {
-                        await pb.collection("user_contacts").create({
-                            user: userId,
-                            contact_phone: contact.contact_phone,
-                            contact_name: contact.contact_name,
-                        });
-                    } catch (createError) {
-                        console.warn("Could not create contact:", createError);
-                    }
-                }
-            }
-
+            await fwfApi("contacts", {
+                contacts: contacts.map((c) => ({ phone: c.contact_phone, name: c.contact_name })),
+                deviceCount,
+            });
             return { success: true };
         } catch (dbError) {
-            console.error("Database operation failed:", dbError);
+            console.error("[Contacts] Error saving contacts:", dbError);
             return {
                 success: false,
                 error: "Failed to save contacts. Please check your internet connection and try again."
@@ -182,151 +136,24 @@ export class ContactsService {
     }
 
     /**
-     * Fetch user's contacts from database
+     * Fetch the user's friends: saved contacts who are also on the app.
+     *
+     * One request. Each friend's weather comes from their own user record, which
+     * their app (and the server's weather cron) keeps current, so there's no
+     * per-friend weather or city lookup here.
      */
-    static async fetchUserContacts(userId: string): Promise<Contact[]> {
-        try {
-            const contacts = await pb.collection("user_contacts").getFullList({
-                filter: `user = "${userId}"`,
-            });
+    static async fetchFriends(): Promise<Friend[]> {
+        const response = await fwfApi<{ collectionId: string; friends: any[] }>("friends");
+        const collectionId = response.collectionId;
 
-            return contacts.map(c => ({
-                contact_phone: c.contact_phone,
-                contact_name: c.contact_name,
-            }));
-        } catch (contactsError) {
-            console.error("Contacts fetch error:", contactsError);
-            throw new Error("Failed to fetch contacts.");
-        }
-    }
+        const friends: Friend[] = (response.friends || []).map((f) => ({
+            ...f,
+            selfie_urls: getSelfieUrls({ ...f, collectionId, collectionName: "users" }),
+            contact_name: f.contact_name || f.full_name || "Unknown",
+            city_name: f.city_name || "",
+        }));
 
-    /**
-     * Find friends from user's contacts
-     */
-    static async findFriendsFromContacts(contacts: Contact[], currentUserId: string): Promise<Friend[]> {
-
-        // Create a mapping of E.164 phone numbers to contact names
-        const phoneToNameMap = new Map<string, string>();
-        contacts.forEach((contact) => {
-            phoneToNameMap.set(contact.contact_phone, contact.contact_name);
-        });
-
-        const contactPhones = contacts.map((c) => c.contact_phone);
-        const uniquePhones = Array.from(new Set(contactPhones));
-        console.log(`Unique phone numbers: ${uniquePhones.length}`);
-
-        // Batch into chunks of 30 - PocketBase has filter length limits
-        // Each filter like `phone_number = "+12345678901"` is ~25 chars
-        // 30 phones = ~750 chars filter, well under PocketBase limits
-        const BATCH_SIZE = 30;
-        const phoneChunks = this.chunkArray<string>(uniquePhones, BATCH_SIZE);
-        console.log(`Batching into ${phoneChunks.length} chunks...`);
-
-        // Parallelize the queries
-        console.log("Searching for friends in database...");
-
-        try {
-            const friendResults = await Promise.all(
-                phoneChunks.map((chunk) => {
-                    // Build filter for multiple phone numbers
-                    const phoneFilters = chunk.map(phone => `phone_number = "${phone}"`).join(' || ');
-                    return pb.collection("users").getFullList({
-                        filter: phoneFilters,
-                    });
-                })
-            );
-
-            let allFriends: any[] = [];
-            for (const result of friendResults) {
-                if (result) allFriends = allFriends.concat(result);
-            }
-
-
-            // Remove the current user from the results
-            const filteredFriends = allFriends.filter((f) => f.id !== currentUserId);
-            console.log(`Filtered friends (excluding self): ${filteredFriends.length}`);
-
-            // Add contact names, city names, and fresh weather data to the friends data
-            // Use staggered approach instead of Promise.all to prevent API overload
-            console.log("[Friends] Starting staggered weather updates for friends...");
-
-            const friendsWithNamesCitiesAndWeather: Friend[] = [];
-
-            for (const friend of filteredFriends) {
-                const contactName = phoneToNameMap.get(friend.phone_number);
-                let cityName = "Unknown";
-                let freshWeather = null;
-
-                if (friend.latitude && friend.longitude) {
-                    // Get city name
-                    try {
-                        const cachedCityResponse = await WeatherService.getCachedCityFromCoords(friend.latitude, friend.longitude);
-                        if (cachedCityResponse.success && cachedCityResponse.city) {
-                            cityName = cachedCityResponse.city;
-                            console.log(`[Weather] Using cached city name: ${cityName}`);
-                        } else {
-                            cityName = await WeatherService.getCityFromCoords(friend.latitude, friend.longitude);
-                            console.log(`[Weather] Fetched city name: ${cityName}, saving to DB cache...`);
-                            await WeatherService.saveCityCoords(friend.latitude, friend.longitude, cityName);
-                        }
-                    } catch (cityError) {
-                        console.warn(`[Friends] Could not get city name for ${contactName}:`, cityError);
-                    }
-
-                    // Get cached or fresh weather data using friend's stored location
-                    try {
-                        const cachedDataResponse = await WeatherService.getCachedWeatherData(friend.latitude, friend.longitude, WeatherDataType.Partial);
-                        if (cachedDataResponse.success && cachedDataResponse.data && cachedDataResponse.data.partialData) {
-                            freshWeather = cachedDataResponse.data.partialData;
-                        } else {
-                            console.log(`[Friends] Fetching fresh weather for ${contactName} at ${friend.latitude}, ${friend.longitude}`);
-                            freshWeather = await WeatherService.fetchWeatherData(
-                                friend.latitude,
-                                friend.longitude
-                            );
-                            await WeatherService.saveWeatherData(friend.latitude, friend.longitude, freshWeather, WeatherDataType.Partial);
-                            console.log(`[Friends] Fresh weather fetched for ${contactName}: ${freshWeather.current.weather[0].main} ${freshWeather.current.main.temp}°F`);
-                        }
-                        // Small delay to avoid overwhelming the API and show progress
-                        await new Promise(resolve => setTimeout(resolve, 200));
-
-                    } catch (weatherError) {
-                        console.warn(`[Friends] Could not get weather for ${contactName}, using stored data:`, weatherError);
-                    }
-                } else {
-                    console.log(`[Friends] No location data for ${contactName}, using stored weather data`);
-                }
-
-                friendsWithNamesCitiesAndWeather.push({
-                    ...friend,
-                    // Convert PocketBase file fields to selfie_urls format
-                    selfie_urls: getSelfieUrls(friend),
-                    contact_name: contactName || "Unknown",
-                    city_name: cityName,
-                    // Use fresh weather data if available, otherwise fall back to stored data
-                    weather_temp: freshWeather?.current?.main?.temp ?? friend.weather_temp,
-                    weather_condition: freshWeather?.current?.weather?.[0]?.main ?? friend.weather_condition,
-                    weather_icon: freshWeather?.current?.weather?.[0]?.icon ?? friend.weather_icon,
-                    weather_updated_at: freshWeather ? new Date().toISOString() : friend.weather_updated_at,
-                });
-            }
-
-            console.log(`[Friends] Completed staggered weather updates for ${friendsWithNamesCitiesAndWeather.length} friends`);
-
-            return friendsWithNamesCitiesAndWeather;
-        } catch (error) {
-            throw error;
-        }
-    }
-
-    /**
-     * Utility function to chunk arrays
-     */
-    private static chunkArray<T>(array: T[], size: number): T[][] {
-        const result: T[][] = [];
-        for (let i = 0; i < array.length; i += size) {
-            result.push(array.slice(i, i + size));
-        }
-        return result;
+        // city_name is filled in by the server's weather refresh.
+        return friends.map((f) => ({ ...f, city_name: f.city_name || "Unknown" }));
     }
 }

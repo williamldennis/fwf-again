@@ -1,5 +1,7 @@
-import { useEffect, useState, useCallback } from 'react';
-import { ContactsService, Friend, Contact } from '../services/contactsService';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { ContactsService, Friend } from '../services/contactsService';
+import { subscribeToRecords } from '../services/realtime';
+import { pb, getSelfieUrls } from '../utils/pocketbase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export interface UseFriendsResult {
@@ -16,31 +18,27 @@ export function useFriends(userId: string | null): UseFriendsResult {
   const [error, setError] = useState<string | null>(null);
 
   const FRIENDS_CACHE_KEY = userId ? `friends_${userId}` : null;
+  const lastSerializedRef = useRef<string>("");
 
   // Fetch friends data
   const fetchFriendsData = useCallback(async (userId: string) => {
     console.log("[Friends] 👥 Starting friends fetch...");
 
     try {
-      // Fetch user's contacts and find friends
-      console.log("[Friends] 📞 Fetching user's contacts...");
+      const freshFriends = await ContactsService.fetchFriends();
+      console.log(`[Friends] ✅ Friends loaded: ${freshFriends.length}`);
 
-      const allContacts = await ContactsService.fetchUserContacts(userId);
-      console.log(`[Friends] ✅ Total contacts retrieved: ${allContacts.length}`);
-
-      console.log("[Friends] 🔍 Processing contacts and finding friends...");
-
-      const friendsWithNamesAndCities = await ContactsService.findFriendsFromContacts(
-        allContacts,
-        userId
-      );
-      console.log(`[Friends] ✅ Friends with cities loaded: ${friendsWithNamesAndCities.length}`);
-
-      setFriends(friendsWithNamesAndCities);
+      // Only replace state when something changed, so screens keyed on the
+      // friends list (gardens, card order) don't refetch or re-render for nothing.
+      const serialized = JSON.stringify(freshFriends);
+      if (serialized !== lastSerializedRef.current) {
+        lastSerializedRef.current = serialized;
+        setFriends(freshFriends);
+      }
       // Save to AsyncStorage cache
       if (FRIENDS_CACHE_KEY) {
         try {
-          await AsyncStorage.setItem(FRIENDS_CACHE_KEY, JSON.stringify(friendsWithNamesAndCities));
+          await AsyncStorage.setItem(FRIENDS_CACHE_KEY, lastSerializedRef.current);
           console.log("[Friends] 💾 Friends cached to AsyncStorage");
         } catch (cacheErr) {
           console.warn("[Friends] ⚠️ Failed to cache friends:", cacheErr);
@@ -131,6 +129,7 @@ export function useFriends(userId: string | null): UseFriendsResult {
           if (cached) {
             const parsed = JSON.parse(cached);
             if (!cancelled) {
+              lastSerializedRef.current = cached;
               setFriends(parsed);
               console.log("[Friends] 🚀 Loaded cached friends from AsyncStorage");
             }
@@ -148,6 +147,39 @@ export function useFriends(userId: string | null): UseFriendsResult {
       cancelled = true;
     };
   }, [userId, fetchFriendsData, FRIENDS_CACHE_KEY]);
+
+  // Live updates to friends' weather, city, level and selfies (e.g. when the
+  // server refreshes their weather), without refetching the list.
+  const friendIdsKey = friends.map(f => f.id).sort().join(',');
+  useEffect(() => {
+    const ids = friendIdsKey.split(',').filter(Boolean);
+    if (ids.length === 0) return;
+    const params: Record<string, string> = {};
+    const filter = pb.filter(
+      ids.map((id, i) => { params[`id${i}`] = id; return `id = {:id${i}}`; }).join(' || '),
+      params
+    );
+    return subscribeToRecords<any>('users', filter, (action, record) => {
+      if (action !== 'update') return;
+      setFriends(prev => prev.map(f => f.id !== record.id ? f : {
+        ...f,
+        full_name: record.full_name ?? f.full_name,
+        weather_temp: record.weather_temp ?? f.weather_temp,
+        weather_condition: record.weather_condition ?? f.weather_condition,
+        weather_icon: record.weather_icon ?? f.weather_icon,
+        weather_updated_at: record.weather_updated_at ?? f.weather_updated_at,
+        city_name: record.city_name || f.city_name,
+        latitude: record.latitude ?? f.latitude,
+        longitude: record.longitude ?? f.longitude,
+        current_level: record.current_level ?? f.current_level,
+        total_xp: record.total_xp ?? f.total_xp,
+        points: record.points ?? f.points,
+        selfie_urls: Object.keys(getSelfieUrls(record)).length > 0 ? getSelfieUrls(record) : f.selfie_urls,
+      }));
+    }, {
+      fields: 'id,collectionId,full_name,weather_temp,weather_condition,weather_icon,weather_updated_at,city_name,latitude,longitude,current_level,total_xp,points,selfie_sunny,selfie_cloudy,selfie_rainy,selfie_snowy,selfie_thunderstorm',
+    });
+  }, [friendIdsKey]);
 
   return {
     friends,

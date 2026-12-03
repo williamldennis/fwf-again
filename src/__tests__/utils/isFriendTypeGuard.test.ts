@@ -24,7 +24,9 @@ describe('isFriend Type Guard', () => {
             latitude: 40.7128,
             longitude: -74.0060,
             selfie_urls: null,
-            points: 500,
+            current_level: 1,
+      total_xp: 0,
+      points: 500,
             city_name: 'New York',
         };
 
@@ -51,7 +53,9 @@ describe('isFriend Type Guard', () => {
             latitude: 40.7128,
             longitude: -74.0060,
             selfie_urls: null,
-            points: 500,
+            current_level: 1,
+      total_xp: 0,
+      points: 500,
             city_name: 'New York',
         };
 
@@ -70,7 +74,9 @@ describe('isFriend Type Guard', () => {
             latitude: 40.7128,
             longitude: -74.0060,
             selfie_urls: null,
-            points: 500,
+            current_level: 1,
+      total_xp: 0,
+      points: 500,
             city_name: 'New York',
         };
 
@@ -90,7 +96,9 @@ describe('isFriend Type Guard', () => {
             latitude: 40.7128,
             longitude: -74.0060,
             selfie_urls: null,
-            points: 500,
+            current_level: 1,
+      total_xp: 0,
+      points: 500,
             city_name: 'New York',
         };
 
@@ -109,7 +117,9 @@ describe('isFriend Type Guard', () => {
             latitude: 40.7128,
             longitude: -74.0060,
             selfie_urls: null,
-            points: 750,
+            current_level: 1,
+      total_xp: 0,
+      points: 750,
             city_name: 'New York',
         };
 
@@ -128,7 +138,9 @@ describe('isFriend Type Guard', () => {
             latitude: 40.7128,
             longitude: -74.0060,
             selfie_urls: null,
-            points: 500,
+            current_level: 1,
+      total_xp: 0,
+      points: 500,
             city_name: 'New York',
         };
 

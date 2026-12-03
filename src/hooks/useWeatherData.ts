@@ -1,20 +1,9 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import { WeatherService, HourlyForecast, DailyForecast, HourlyForGraph, WeatherDataType } from "../services/weatherService";
-// @ts-ignore
-import tzlookup from "tz-lookup";
-// @ts-ignore
-import { DateTime } from "luxon";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { WeatherService, HourlyForecast, DailyForecast, HourlyForGraph, ServerWeather } from "../services/weatherService";
+import { toDisplayWeather, getBackgroundColor, DisplayWeather } from "../utils/weatherDisplay";
 
-export interface WeatherData {
-    current: any;
-    forecast: any[];
-    hourly?: HourlyForecast[];
-    hourlyForGraph?: HourlyForGraph[];
-    daily?: DailyForecast[];
-    cityName: string;
-    localHour: number;
-    backgroundColor: string;
-}
+export { getBackgroundColor };
 
 export interface WeatherState {
     weather: any | null;
@@ -23,6 +12,7 @@ export interface WeatherState {
     hourlyForGraph: HourlyForGraph[];
     daily: DailyForecast[];
     cityName: string;
+    timezone: string;
     backgroundColor: string;
     loading: boolean;
     error: string | null;
@@ -35,172 +25,108 @@ export interface WeatherActions {
     clearError: () => void;
 }
 
-// Utility function to get background color based on hour
-export const getBackgroundColor = (hour: number): string => {
-    if (hour >= 6 && hour < 9) return "#FFA500"; // Sunrise orange
-    if (hour >= 9 && hour < 18) return "#87CEEB"; // Day blue
-    if (hour >= 18 && hour < 21) return "#FF8C00"; // Sunset orange
-    return "#191970"; // Night blue
-};
+const LOCAL_WEATHER_KEY = "weather_last_v2";
+// Stable empties so effects keyed on these don't re-run every render.
+const EMPTY: any[] = [];
 
-// Updated hook: accepts latitude, longitude, and optional userId
+/**
+ * The signed-in user's weather.
+ *
+ * 1. Paint the last weather saved on this device immediately (no network).
+ * 2. One request to the server with our location. The server returns stored
+ *    weather (refreshing from OpenWeather only if it's 30+ minutes old or we
+ *    moved), and keeps our garden's weather in sync, which drives growth.
+ */
 export function useWeatherData(
     latitude?: number | null,
     longitude?: number | null,
     userId?: string | null
 ): WeatherState & WeatherActions {
-    const [weather, setWeather] = useState<any | null>(null);
-    const [forecast, setForecast] = useState<any[]>([]);
-    const [hourly, setHourly] = useState<HourlyForecast[]>([]);
-    const [hourlyForGraph, setHourlyForGraph] = useState<HourlyForGraph[]>([]);
-    const [daily, setDaily] = useState<DailyForecast[]>([]);
-    const [cityName, setCityName] = useState<string>("");
-    const [backgroundColor, setBackgroundColor] = useState<string>("#87CEEB");
+    const [display, setDisplay] = useState<DisplayWeather | null>(null);
     const [loading, setLoading] = useState<boolean>(false);
     const [error, setError] = useState<string | null>(null);
     const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
     const currentLocation = useRef<{ latitude: number; longitude: number } | null>(null);
 
-    // Fetch weather data with caching
+    const apply = useCallback((weather: ServerWeather, lat: number, lon: number) => {
+        setDisplay(toDisplayWeather(weather, lat, lon));
+        setLastUpdated(weather.fetchedAt ? new Date(String(weather.fetchedAt).replace(" ", "T")) : new Date());
+        setLoading(false);
+    }, []);
+
     const fetchWeatherData = useCallback(async (lat: number, lon: number) => {
-        console.log(`[Weather] 🌤️ Fetching weather for coordinates: ${lat}, ${lon}`);
-        setLoading(true);
+        if (!userId) return;
         setError(null);
-        const cachedDataResponse = await WeatherService.getCachedWeatherData(lat, lon, WeatherDataType.Complete);
-        if (cachedDataResponse.success && cachedDataResponse.data && cachedDataResponse.data.completeData) {
-            console.log("[Weather] ✅ Using cached weather data from DB");
-            const cachedData = cachedDataResponse.data.completeData;
-            const timestamp = cachedDataResponse.data.timestamp;
-            setWeather(cachedData.current);
-            setForecast(cachedData.forecast);
-            setHourly(cachedData.hourly || []);
-            setHourlyForGraph(cachedData.hourlyForGraph || []);
-            setDaily(cachedData.daily || []);
-            setCityName(cachedData.cityName);
-            setBackgroundColor(cachedData.backgroundColor);
-            setLastUpdated(new Date(timestamp));
-            setLoading(false);
-            return;
-        }
+        currentLocation.current = { latitude: lat, longitude: lon };
+        const locationKey = WeatherService.getCacheKey(lat, lon);
+
+        // 1. Last weather on this device, instantly.
+        let showedLocal = false;
         try {
-            console.log("[Weather] 🔄 Fetching fresh weather data...");
-            let cityNameResult;
-            const cachedCityResponse = await WeatherService.getCachedCityFromCoords(lat, lon);
-            if (cachedCityResponse.success && cachedCityResponse.city) {
-                cityNameResult = cachedCityResponse.city;
-                console.log(`[Weather] ✅ Using cached city name: ${cityNameResult}`);
-            } else {
-                cityNameResult = await WeatherService.getCityFromCoords(lat, lon);
-                console.log(`[Weather] ✅ Fetched city name: ${cityNameResult}, saving to DB cache...`);
-                await WeatherService.saveCityCoords(lat, lon, cityNameResult);
+            const saved = await AsyncStorage.getItem(LOCAL_WEATHER_KEY);
+            if (saved) {
+                const local = JSON.parse(saved);
+                if (local?.userId === userId && local?.key === locationKey && local?.weather?.current) {
+                    apply(local.weather, lat, lon);
+                    showedLocal = true;
+                }
             }
-            let localHour = 12;
-            try {
-                const timezone = tzlookup(lat, lon);
-                const localTime = DateTime.now().setZone(timezone);
-                localHour = localTime.hour;
-            } catch (e) {
-                console.warn("[Weather] ⚠️ Could not determine timezone, using default hour");
-            }
-            const bgColor = getBackgroundColor(localHour);
+        } catch {
+            // ignore and go to the network
+        }
+        if (!showedLocal) setLoading(true);
 
-            // STEP 1: Fetch main weather data FIRST and show UI immediately
-            const weatherData = await WeatherService.fetchWeatherData(lat, lon);
-            console.log(`[Weather] ✅ Main weather loaded for ${cityNameResult}`);
-
-            // Set ALL weather state at once - use hourly forecast for graph too
-            // This saves ~25 API calls by reusing the 48-hour forecast from OneCall API
-            const hourlyData = weatherData.hourly || [];
-            setWeather(weatherData.current);
-            setForecast(weatherData.forecast);
-            setHourly(hourlyData);
-            setHourlyForGraph(hourlyData.slice(0, 25) as HourlyForGraph[]); // Next 24 hours for graph
-            setDaily(weatherData.daily || []);
-            setCityName(cityNameResult);
-            setBackgroundColor(bgColor);
-            setLastUpdated(new Date());
-            currentLocation.current = { latitude: lat, longitude: lon };
-            setLoading(false); // UI UNBLOCKS HERE - user sees content
-
-            console.log(`[Weather] ✅ Weather data fetched successfully for ${cityNameResult}`);
-
-            // Save to cache (no separate graph fetch needed)
-            const completeWeatherData: WeatherData = {
-                current: weatherData.current,
-                forecast: weatherData.forecast,
-                hourly: hourlyData,
-                hourlyForGraph: hourlyData.slice(0, 25) as HourlyForGraph[],
-                daily: weatherData.daily,
-                cityName: cityNameResult,
-                localHour,
-                backgroundColor: bgColor,
-            };
-            WeatherService.saveWeatherData(lat, lon, completeWeatherData, WeatherDataType.Complete)
-                .catch(err => console.warn("[Weather] ⚠️ Could not save weather to cache:", err));
-
-            // Update user in database (background)
-            if (userId) {
-                WeatherService.updateUserWeatherInDatabase(userId, weatherData, { latitude: lat, longitude: lon })
-                    .then(() => console.log("[Weather] ✅ Weather and location updated in database"))
-                    .catch(err => console.warn("[Weather] ⚠️ Could not update weather in database:", err));
+        // 2. Fresh from the server.
+        try {
+            const weather = await WeatherService.updateLocation(lat, lon);
+            if (weather?.current) {
+                apply(weather, lat, lon);
+                AsyncStorage.setItem(
+                    LOCAL_WEATHER_KEY,
+                    JSON.stringify({ userId, key: locationKey, weather })
+                ).catch(() => {});
+            } else if (!showedLocal) {
+                setError("Weather isn't available yet. Pull to refresh in a minute.");
             }
         } catch (err) {
-            console.error("[Weather] ❌ Error fetching weather data:", err);
-            const errorMessage = err instanceof Error ? err.message : "Unknown error";
-            setError(`Failed to fetch weather data: ${errorMessage}`);
-            const cachedDataResponse = await WeatherService.getCachedWeatherDataFallback(lat, lon, WeatherDataType.Complete);
-            const cachedData = cachedDataResponse.success ? cachedDataResponse.data : null;
-            console.log("cachedData", cachedData);
-            if (cachedData && cachedData.completeData) {
-                console.log("[Weather] 🔄 Falling back to cached data");
-                const data = cachedData.completeData;
-                setWeather(data.current);
-                setForecast(data.forecast);
-                setHourly(data.hourly || []);
-                setHourlyForGraph(data.hourlyForGraph || []);
-                setDaily(data.daily || []);
-                setCityName(data.cityName);
-                setBackgroundColor(data.backgroundColor);
-                setLastUpdated(new Date(cachedData.timestamp));
+            console.warn("[Weather] Could not load weather:", err);
+            if (!showedLocal) {
+                const message = err instanceof Error ? err.message : "Unknown error";
+                setError(`Failed to fetch weather data: ${message}`);
             }
-            // Only set loading false in error case (success case already set it)
+        } finally {
             setLoading(false);
         }
-    }, [userId]);
+    }, [userId, apply]);
 
-    // Refresh weather data (force fresh fetch)
+    // Refresh weather data
     const refreshWeather = useCallback(async () => {
-        if (!currentLocation.current) {
-            console.warn("[Weather] ⚠️ No location set, cannot refresh weather");
-            return;
-        }
-        console.log("[Weather] 🔄 Refreshing weather data...");
+        if (!currentLocation.current) return;
         await fetchWeatherData(currentLocation.current.latitude, currentLocation.current.longitude);
     }, [fetchWeatherData]);
 
-    // Clear error
     const clearError = useCallback(() => {
         setError(null);
     }, []);
 
-    // Auto-fetch weather when coordinates change
+    // Fetch when the location (or signed-in user) changes
     useEffect(() => {
         if (typeof latitude === "number" && typeof longitude === "number") {
-            console.log(`[Weather] 📍 Coordinates changed to: ${latitude}, ${longitude}`);
             fetchWeatherData(latitude, longitude);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [latitude, longitude]);
+    }, [latitude, longitude, userId]);
 
     return {
-        weather,
-        forecast,
-        hourly,
-        hourlyForGraph,
-        daily,
-        cityName,
-        backgroundColor,
+        weather: display?.current ?? null,
+        forecast: display?.forecast ?? EMPTY,
+        hourly: (display?.hourly as HourlyForecast[]) ?? EMPTY,
+        hourlyForGraph: display?.hourlyForGraph ?? EMPTY,
+        daily: (display?.daily as DailyForecast[]) ?? EMPTY,
+        cityName: display?.cityName ?? "",
+        timezone: display?.timezone ?? "",
+        backgroundColor: display?.backgroundColor ?? "#87CEEB",
         loading,
         error,
         lastUpdated,
@@ -210,5 +136,4 @@ export function useWeatherData(
     };
 }
 
-// Backward compatibility: default export for no-arg usage (for friends)
-export default useWeatherData; 
+export default useWeatherData;

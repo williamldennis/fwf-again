@@ -21,13 +21,17 @@ import * as Haptics from "expo-haptics";
 // @ts-ignore
 import { DateTime } from "luxon";
 import { pb } from "../utils/pocketbase";
+import { GardenService } from "../services/gardenService";
+import { harvestXP } from "../utils/progression";
 import { GrowthService } from "../services/growthService";
 import { TimeCalculationService } from "../services/timeCalculationService";
-import { ActivityService } from "../services/activityService";
 
 export interface HarvestInfo {
     plantName: string;
-    harvestPoints: number;
+    /** XP the harvest paid, from the server */
+    harvestXP: number;
+    plantedPlantId?: string;
+    gardenOwnerId?: string;
 }
 
 interface PlantDetailsModalProps {
@@ -42,8 +46,9 @@ interface PlantDetailsModalProps {
         plantId: string,
         plantName: string,
         friendWeather: string,
-        friendId: string
-    ) => void; // Callback to award harvest XP (like planting XP)
+        friendId: string,
+        harvestXP: number
+    ) => void; // Harvest XP is awarded by the server; this shows it and checks achievements
 }
 
 export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
@@ -64,7 +69,12 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
         const adjustPlanterDisplayName = async () => {
             if (!currentUserId) return;
             try {
-                const profile = await pb.collection("users").getOne(currentUserId);
+                // The signed-in user's record is already on the device.
+                const cached = pb.authStore.model;
+                const profile =
+                    cached && cached.id === currentUserId
+                        ? cached
+                        : await pb.collection("users").getOne(currentUserId);
                 const currentUserName = profile?.full_name || "Unknown";
                 if (currentUserName === planterName && planterName !== "Unknown") {
                     setPlanterDisplayName("you");
@@ -82,9 +92,10 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
     useEffect(() => {
         // Only run animation logic if plant exists and is mature
         if (plant && !plant.harvested_at) {
+            // plant.plant is the plant's id; the plant itself is expand.plant
             const plantName =
-                plant.plant?.name || plant.plant_name || "Unknown";
-            const plantObject = plant.plant || {
+                plant.expand?.plant?.name || plant.plant_name || "Unknown";
+            const plantObject = plant.expand?.plant || {
                 id: plant.plant_id,
                 name: plantName,
                 growth_time_hours: plant.growth_time_hours || 0,
@@ -122,7 +133,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
             // Stop animation and reset to normal
             translateY.value = withTiming(0, { duration: 300 });
         }
-    }, [plant?.id, plant?.harvested_at, friendWeather]); // Stable dependencies
+    }, [plant?.id, plant?.harvested_at, plant?.is_mature, plant?.growth_hours, friendWeather]); // Stable dependencies
 
     // Animated style hook - must be called before early return
     const animatedImageStyle = useAnimatedStyle(() => ({
@@ -185,14 +196,14 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
 
     // Use TimeCalculationService for consistent time calculations
     const timeToMaturity = TimeCalculationService.getTimeToMaturity(
-        plant.planted_at,
+        plant,
         updatedPlantObject,
         friendWeather
     );
 
     const formattedTimeToMaturity =
         TimeCalculationService.getFormattedTimeToMaturity(
-            plant.planted_at,
+            plant,
             updatedPlantObject,
             friendWeather
         );
@@ -217,8 +228,8 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
         console.log("[Harvest] 🔍 Plant data structure:", {
             plantId: plant.id,
             plantName: plantName,
-            plantData: plant.plant,
-            harvestPoints: plant.plant?.harvest_points,
+            plantData: expandedPlant,
+            harvestXP: harvestXP(expandedPlant),
             fallbackPoints: 10,
         });
 
@@ -242,113 +253,34 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                 expand_plant_exists: !!plant.expand?.plant,
             }));
 
-            // First check if the plant record exists
+            // One request: the server checks the plant is ready and not
+            // already harvested, awards the XP and logs the activity.
+            let harvestResult: { harvestXP: number };
             try {
-                const existingPlant = await pb.collection("planted_plants").getOne(plant.id);
-                console.log("[Harvest] ✅ Plant exists, harvested_at:", existingPlant.harvested_at);
-                if (existingPlant.harvested_at) {
-                    Alert.alert("Already Harvested", "This plant has already been harvested.");
-                    return;
-                }
-            } catch (checkError: any) {
-                console.error("[Harvest] ❌ Plant not found before update:", checkError?.message);
-                Alert.alert("Error", "This plant no longer exists. It may have been harvested by someone else.");
+                harvestResult = await GardenService.harvestPlant(plant.id);
+            } catch (harvestError: any) {
+                Alert.alert("Couldn't harvest", harvestError?.message || "Please try again.");
                 return;
-            }
-
-            // Update the planted_plant to mark it as harvested
-            await pb.collection("planted_plants").update(plant.id, {
-                harvested_at: new Date().toISOString(),
-                harvester_id: currentUserId,
-            });
-            console.log("[Harvest] ✅ planted_plants.update succeeded");
-
-            // Verify the harvest was successful
-            const fetchData = await pb.collection("planted_plants").getOne(plant.id);
-            if (!fetchData || !fetchData.harvested_at) {
-                console.error("[Harvest] Update did not work - harvested_at is still null");
-                Alert.alert("Error", "Plant was not found or could not be updated.");
-                return;
-            }
-            console.log("[Harvest] ✅ Verification succeeded");
-
-            // Award points for harvesting - use expanded plant data
-            try {
-                const plantPoints = plantObject?.harvest_points || 10;
-                console.log(`[Harvest] 🌱 Plant points: ${plantPoints} (from ${plantObject?.harvest_points ? 'plantObject' : 'default'})`);
-
-                console.log("[Harvest] 🔍 Fetching user profile:", currentUserId);
-                const profileData = await pb.collection("users").getOne(currentUserId!);
-                const currentPoints = profileData?.points || 0;
-                const newPoints = currentPoints + plantPoints;
-                console.log(`[Harvest] 💰 Points calculation: ${currentPoints} + ${plantPoints} = ${newPoints}`);
-
-                await pb.collection("users").update(currentUserId!, { points: newPoints });
-                console.log(`[Harvest] ✅ Points updated successfully: ${newPoints}`);
-            } catch (pointsError) {
-                console.error("[Harvest] ❌ Error awarding points:", pointsError);
-            }
-
-            // Log activity for harvesting (non-blocking)
-            // Note: plantName and expandedPlant are already defined at component level
-            try {
-                // Get the harvester's name from the database
-                const harvesterProfile = await pb.collection("users").getOne(currentUserId!);
-                const harvesterName = harvesterProfile?.full_name || "Unknown";
-
-                // Get the plant type ID - plant.plant is the ID string when expand works or fails
-                const plantTypeId = plant.expand?.plant?.id || plant.plant_id || plant.plant;
-
-                console.log("[Activity] Harvest activity params:", {
-                    gardenOwner: plant.garden_owner,
-                    actor: currentUserId,
-                    plantTypeId,
-                    plantName,
-                    harvesterName,
-                    plantedPlantId: plant.id,
-                });
-
-                if (!plantTypeId) {
-                    console.error("[Activity] No plant type ID found, skipping harvest activity log");
-                } else {
-                    await ActivityService.logActivity(
-                        plant.garden_owner, // garden owner
-                        currentUserId!, // actor (harvester)
-                        "harvested",
-                        plantTypeId,
-                        plantName, // Use the already-computed plantName
-                        harvesterName,
-                        plant.id // planted_plant_id
-                    );
-                    console.log("[Activity] Harvest activity logged successfully");
-                }
-            } catch (error) {
-                console.error(
-                    "[Activity] Error logging harvesting activity:",
-                    error
-                );
-                // Don't fail harvesting if activity logging fails
             }
 
             // Award XP for harvesting (non-blocking) - simple approach like planting
             // Note: plantName is already defined at component level (line ~133)
             if (onAwardHarvestXP) {
-                const harvestPlantId = plant.plant?.id || plant.plant_id || plant.id;
+                // The plant type's id (not the planted record's) for achievements
+                const harvestPlantId = expandedPlant?.id || plant.plant || plant.plant_id;
                 const friendId = plant.garden_owner;
 
-                onAwardHarvestXP(harvestPlantId, plantName, friendWeather, friendId);
+                onAwardHarvestXP(harvestPlantId, plantName, friendWeather, friendId, harvestResult.harvestXP);
             }
 
             // Call harvest callback to refresh data and trigger animation
-            console.log("[Harvest] 🔄 Calling onHarvest callback...");
             if (onHarvest) {
-                const harvestPoints = plant.plant?.harvest_points || 10;
-                onHarvest({ plantName, harvestPoints });
-                console.log(
-                    "[Harvest] ✅ onHarvest callback called successfully with plant info"
-                );
-            } else {
-                console.log("[Harvest] ⚠️ No onHarvest callback provided");
+                onHarvest({
+                    plantName,
+                    harvestXP: harvestResult.harvestXP,
+                    plantedPlantId: plant.id,
+                    gardenOwnerId: plant.garden_owner,
+                });
             }
         } catch (error) {
             console.error("[Harvest] Error in handleHarvest:", error);
@@ -550,7 +482,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                             )}
                             {/* Points value - always visible */}
                             <Text style={styles.harvestPointsText}>
-                                +{plant.plant?.harvest_points || 10} pts
+                                +{harvestXP(expandedPlant)} XP
                             </Text>
                         </View>
                         {/* END TOP SECTION */}
@@ -585,7 +517,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                                         : weatherEffectPercent < 100
                                             ? "slows down"
                                             : "does not affect"}{" "}
-                                    this plant's growth by{" "}
+                                    this plant&apos;s growth by{" "}
                                     {weatherEffectPercent}%
                                 </Text>
                             </View>
@@ -694,7 +626,7 @@ export const PlantDetailsModal: React.FC<PlantDetailsModalProps> = ({
                                     </Text>
                                     <Text style={styles.plantInfoPoints}>
                                         Harvest Points: +
-                                        {plant.plant?.harvest_points || 10} pts
+                                        {harvestXP(expandedPlant)} XP
                                     </Text>
                                 </View>
                             </View>
