@@ -295,4 +295,6 @@ export const CardStack: React.FC<CardStackProps> = ({
     );
 };
 
-export default CardStack;
+// Skips re-rendering when the home screen's unrelated state (toasts, modals,
+// menus) changes; it only depends on the props above.
+export default React.memo(CardStack);
