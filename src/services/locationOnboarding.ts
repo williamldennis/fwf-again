@@ -1,16 +1,18 @@
 import * as Location from "expo-location";
 import { pb } from "../utils/pocketbase";
 import { WeatherService } from "./weatherService";
+import { requestBackgroundLocation } from "./backgroundLocation";
 
 export type ApproveLocationResult =
     | { ok: true }
     | { ok: false; title: string; message: string };
 
 /**
- * Onboarding's location step. Weather only needs "While Using" access: the
- * server refreshes it on a schedule, so the app never asks for "Always".
- * Saving the location through the server also fetches weather right away, so
- * the first selfie and the garden open with today's weather.
+ * Onboarding's location step. Asks for "While Using" (required), then offers
+ * "Always" (optional) so weather follows the user when they travel with the
+ * app closed. Declining "Always" is fine: the app reports location whenever it
+ * opens. Saving the location through the server also fetches weather right
+ * away, so the first selfie and the garden open with today's weather.
  */
 export async function approveLocation(): Promise<ApproveLocationResult> {
     try {
@@ -40,6 +42,8 @@ export async function approveLocation(): Promise<ApproveLocationResult> {
             // Weather can catch up later; the location itself must be saved.
             await pb.collection("users").update(user.id, { latitude, longitude });
         }
+        // Optional; never blocks onboarding.
+        await requestBackgroundLocation();
         return { ok: true };
     } catch (error: any) {
         return {
