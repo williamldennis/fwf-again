@@ -12,8 +12,7 @@ import {
 } from "react-native";
 // @ts-ignore
 import tzlookup from "tz-lookup";
-import { DateTime } from "luxon";
-import { Stack, router } from "expo-router";
+import { Stack, router, useLocalSearchParams } from "expo-router";
 import { pb, clearAuth } from "../utils/pocketbase";
 import { useHeaderHeight } from "@react-navigation/elements";
 
@@ -61,7 +60,7 @@ import FiveDayForecast from "../components/FiveDayForecast";
 import { analytics } from "../services/analyticsService";
 import { GardenService } from "../services/gardenService";
 import { AchievementService } from "../services/achievementService";
-import { ActivityService, GardenActivity } from "../services/activityService";
+import { ActivityService, GardenActivity, isFromSomeoneElse, mergeActivities } from "../services/activityService";
 import { WidgetService } from "../services/widgetService";
 import { registerWidgetBackgroundTask } from "../services/backgroundWidgetTask";
 import * as Haptics from "expo-haptics";
@@ -288,12 +287,23 @@ export default function Home() {
 
     const [activities, setActivities] = useState<GardenActivity[]>([]);
     const [hasNewActivity, setHasNewActivity] = useState(false);
-    const handleNewActivity = useCallback((newActivity: GardenActivity) => {
-        setActivities((prev) => [newActivity, ...prev]);
-    }, []);
 
     // Activity log modal state
     const [showActivityLogModal, setShowActivityLogModal] = useState(false);
+    const activityLogOpenRef = useRef(false);
+    activityLogOpenRef.current = showActivityLogModal;
+
+    // One live subscription feeds the log (open or not) and the red dot.
+    const handleNewActivity = useCallback((newActivity: GardenActivity) => {
+        setActivities((prev) => mergeActivities([newActivity], prev));
+        if (
+            currentUserId &&
+            !activityLogOpenRef.current &&
+            isFromSomeoneElse(newActivity, currentUserId)
+        ) {
+            setHasNewActivity(true);
+        }
+    }, [currentUserId]);
 
     // User's 5-day forecast data
     const userFiveDayData = useMemo(() => {
@@ -527,56 +537,54 @@ export default function Home() {
     }, [forecast]);
 
     // Activity bell badge related logic - simplified without retries
+    // Red dot: anything a friend did in your garden since you last opened the
+    // log. Checked when the profile loads and whenever the app comes back.
+    const lastCheckedActivityAtRef = useRef<string | null>(null);
+    lastCheckedActivityAtRef.current = userProfile?.lastCheckedActivityAt ?? null;
+    const profileLoaded = !!userProfile;
     const activityCheckRef = useRef(false);
     const checkNewActivity = useCallback(async () => {
-        if (!currentUserId || !userProfile) return;
-
-        // Prevent duplicate concurrent checks
-        if (activityCheckRef.current) return;
+        if (!currentUserId || activityCheckRef.current || activityLogOpenRef.current) return;
         activityCheckRef.current = true;
-
         try {
-            console.log("[App] 🔔 Checking for new activity...");
-            const latestActivityTs = await ActivityService.getLatestActivityTimestamp(currentUserId);
-
-            if (latestActivityTs && !userProfile.lastCheckedActivityAt) {
-                console.log("[App] 🔔 New activity found (no last checked timestamp)");
-                setHasNewActivity(true);
-            } else if (latestActivityTs && userProfile.lastCheckedActivityAt) {
-                const latest = DateTime.fromISO(latestActivityTs);
-                const lastChecked = DateTime.fromISO(userProfile.lastCheckedActivityAt);
-                const hasNew = latest > lastChecked;
-                console.log(`[App] 🔔 Activity check: hasNew=${hasNew}`);
-                setHasNewActivity(hasNew);
-            }
+            const unseen = await ActivityService.hasUnseenActivity(
+                currentUserId,
+                lastCheckedActivityAtRef.current
+            );
+            if (!activityLogOpenRef.current) setHasNewActivity(unseen);
         } catch (error) {
             console.warn("[App] ⚠️ Activity check failed:", error);
         } finally {
             activityCheckRef.current = false;
         }
-    }, [currentUserId, userProfile?.lastCheckedActivityAt]);
-
-    // Check for new activity only when user profile is ready (once)
-    const hasCheckedActivity = useRef(false);
-    useEffect(() => {
-        if (currentUserId && userProfile && !hasCheckedActivity.current) {
-            hasCheckedActivity.current = true;
-            checkNewActivity();
-        }
-    }, [currentUserId, userProfile, checkNewActivity]);
-
-    useEffect(() => {
-        if (currentUserId) {
-            const subscription = ActivityService.subscribeToActivities(
-                currentUserId,
-                handleNewActivity
-            );
-            return () => {
-                subscription.unsubscribe();
-            };
-        }
     }, [currentUserId]);
 
+    useEffect(() => {
+        if (currentUserId && profileLoaded) checkNewActivity();
+    }, [currentUserId, profileLoaded, checkNewActivity]);
+
+    useEffect(() => {
+        const sub = AppState.addEventListener("change", (state) => {
+            if (state === "active") checkNewActivity();
+        });
+        return () => sub.remove();
+    }, [checkNewActivity]);
+
+    useEffect(() => {
+        if (!currentUserId) return;
+        const subscription = ActivityService.subscribeToActivities(currentUserId, handleNewActivity);
+        return () => subscription.unsubscribe();
+    }, [currentUserId, handleNewActivity]);
+
+    // A tapped "garden activity" notification opens the log.
+    const { open: openParam } = useLocalSearchParams<{ open?: string }>();
+    useEffect(() => {
+        if (openParam === "activity") {
+            setShowActivityLogModal(true);
+            setHasNewActivity(false);
+            router.setParams({ open: undefined });
+        }
+    }, [openParam]);
 
     // Combined loading state - only show loading for initial app setup
     // Removed isLoading variable - no longer needed
@@ -944,6 +952,7 @@ export default function Home() {
             // Ignore haptic errors
         });
         setShowActivityLogModal(true);
+        setHasNewActivity(false);
     };
 
     const closeActivityLogModal = () => {
