@@ -28,10 +28,15 @@ jobs:
         run: npx jest --ci
 
   server:
-    name: Server (PocketBase hooks + migrations)
+    name: Server (PocketBase ${{ matrix.pocketbase }})
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Production (keep in step with the Dockerfile), and a newer release
+        # so upgrades don't surprise us.
+        pocketbase: ["0.25.9", "0.34.2"]
     env:
-      POCKETBASE_VERSION: 0.34.2
+      POCKETBASE_VERSION: ${{ matrix.pocketbase }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
