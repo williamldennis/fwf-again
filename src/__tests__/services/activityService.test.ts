@@ -1,4 +1,4 @@
-import { ActivityService } from '../../services/activityService';
+import { ActivityService, mergeActivities, isFromSomeoneElse } from '../../services/activityService';
 import { pb } from '../../utils/pocketbase';
 
 const activities = () => pb.collection('garden_activities') as any;
@@ -66,9 +66,19 @@ describe('ActivityService', () => {
       expect(topic).toBe('*');
       expect(options.filter).toBe("garden_owner = 'me' || actor = 'me'");
 
-      callback({ action: 'create', record: { id: 'a9', garden_owner: 'me', actor: 'bob', activity_type: 'harvested' } });
+      expect(options.expand).toBe('garden_owner'); // live items show the garden owner's name too
+
+      callback({
+        action: 'create',
+        record: {
+          id: 'a9', garden_owner: 'bob', actor: 'me', activity_type: 'planted', plant_name: 'Rose',
+          created: '2026-12-03 10:00:00Z',
+          expand: { garden_owner: { id: 'bob', collectionId: 'users', full_name: 'Bob', selfie_rainy: 'r.jpg' } },
+        },
+      });
       callback({ action: 'update', record: { id: 'a9' } });
       expect(onActivity).toHaveBeenCalledTimes(1);
+      expect(onActivity.mock.calls[0][0]).toMatchObject({ garden_owner_name: 'Bob', plant_name: 'Rose' });
 
       sub.unsubscribe();
       expect(unsubscribeFn).toHaveBeenCalled();
@@ -76,5 +86,40 @@ describe('ActivityService', () => {
     } finally {
       (globalThis as any).EventSource = original;
     }
+  });
+
+  describe('red dot', () => {
+    it('lights when a friend acted after you last looked (PocketBase timestamps)', async () => {
+      activities().getList.mockResolvedValue({ items: [{ id: 'a1', created: '2026-12-03 10:00:00.000Z' }] });
+      expect(await ActivityService.hasUnseenActivity('me', '2026-12-03 09:00:00.000Z')).toBe(true);
+      expect(await ActivityService.hasUnseenActivity('me', '2026-12-03 10:00:00.000Z')).toBe(false);
+      expect(await ActivityService.hasUnseenActivity('me', null)).toBe(true);
+    });
+
+    it('stays off with no activity from friends', async () => {
+      activities().getList.mockResolvedValue({ items: [] });
+      expect(await ActivityService.hasUnseenActivity('me', null)).toBe(false);
+    });
+
+    it("marks seen up to the newest item's server time, not the phone clock", async () => {
+      const users = pb.collection('users') as any;
+      await ActivityService.setLastCheckedActivityAt('me', '2026-12-03 10:00:00.000Z');
+      expect(users.update).toHaveBeenCalledWith('me', { last_checked_activity_at: '2026-12-03T10:00:00.000Z' });
+    });
+
+    it('only counts what friends did in your garden', () => {
+      expect(isFromSomeoneElse({ garden_owner: 'me', actor: 'bob' } as any, 'me')).toBe(true);
+      expect(isFromSomeoneElse({ garden_owner: 'me', actor: 'me' } as any, 'me')).toBe(false);
+      expect(isFromSomeoneElse({ garden_owner: 'bob', actor: 'me' } as any, 'me')).toBe(false);
+    });
+  });
+
+  it('merges live and paged items newest first without repeats', () => {
+    const a = (id: string, created: string) => ({ id, created } as any);
+    const merged = mergeActivities(
+      [a('3', '2026-12-03 12:00:00Z'), a('2', '2026-12-03 11:00:00Z')],
+      [a('2', '2026-12-03 11:00:00Z'), a('1', '2026-12-03 10:00:00Z')]
+    );
+    expect(merged.map((x) => x.id)).toEqual(['3', '2', '1']);
   });
 });

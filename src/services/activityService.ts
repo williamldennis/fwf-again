@@ -1,5 +1,6 @@
 import { pb } from "../utils/pocketbase";
 import { subscribeToRecords } from "./realtime";
+import { parsePocketBaseDate } from "../utils/time";
 
 export interface GardenActivity {
   id: string;
@@ -23,95 +24,92 @@ export interface ActivityLogResponse {
 }
 
 
-export class ActivityService {
-  /**
-   * Log a garden activity
-   */
-  static async logActivity(
-    gardenOwnerId: string,
-    actorId: string,
-    activityType: 'planted' | 'harvested',
-    plantId: string,
-    plantName: string,
-    actorName: string,
-    plantedPlantId?: string
-  ): Promise<boolean> {
-    try {
-      console.log(`[ActivityService] Logging ${activityType} activity:`, {
-        gardenOwnerId,
-        actorId,
-        plantName,
-        actorName,
-      });
+/**
+ * A garden_activities record (with garden_owner expanded) -> what the log
+ * shows. Used for both the paged list and live updates so they look the same.
+ */
+export function toGardenActivity(item: any): GardenActivity {
+  const owner = item.expand?.garden_owner;
+  const selfieField = owner && (owner.selfie_sunny || owner.selfie_cloudy || owner.selfie_rainy || owner.selfie_snowy || owner.selfie_thunderstorm);
+  return {
+    id: item.id,
+    garden_owner: item.garden_owner,
+    actor: item.actor,
+    activity_type: item.activity_type,
+    plant: item.plant,
+    planted_plant: item.planted_plant,
+    plant_name: item.plant_name,
+    actor_name: item.actor_name,
+    garden_owner_name: owner?.full_name || undefined,
+    garden_owner_selfie: selfieField ? pb.files.getURL(owner, selfieField) : undefined,
+    created: item.created,
+  };
+}
 
-      await pb.collection('garden_activities').create({
-        garden_owner: gardenOwnerId,
-        actor: actorId,
-        activity_type: activityType,
-        plant: plantId,
-        plant_name: plantName,
-        actor_name: actorName,
-        planted_plant: plantedPlantId || null,
-        // Note: 'created' field is auto-set by PocketBase on record creation
-      });
-
-      console.log(`[ActivityService] Activity logged successfully: ${activityType}`);
-      return true;
-    } catch (error) {
-      console.error('[ActivityService] Exception logging activity:', error);
-      return false;
+/** Newest first, no repeats (live updates and paging can overlap). */
+export function mergeActivities(...lists: GardenActivity[][]): GardenActivity[] {
+  const seen = new Set<string>();
+  const merged: GardenActivity[] = [];
+  for (const list of lists) {
+    for (const a of list) {
+      if (!a?.id || seen.has(a.id)) continue;
+      seen.add(a.id);
+      merged.push(a);
     }
   }
+  return merged.sort((a, b) => (parsePocketBaseDate(b.created) ?? 0) - (parsePocketBaseDate(a.created) ?? 0));
+}
 
+/** Something a friend did in your garden (what the red dot is for). */
+export function isFromSomeoneElse(activity: GardenActivity, userId: string): boolean {
+  return activity.garden_owner === userId && activity.actor !== userId;
+}
+
+export class ActivityService {
+  /**
+   * When someone else last did something in this user's garden (one row,
+   * filtered and sorted on the server), or null.
+   */
   static async getLatestActivityTimestamp(gardenOwnerId: string): Promise<string | null> {
     try {
-      console.log(`[ActivityService] Fetching latest activity timestamp for garden:`, {
-        gardenOwnerId,
-      });
-
-      // Newest activity by someone else in this garden: one row, filtered and
-      // sorted on the server.
       const result = await pb.collection('garden_activities').getList(1, 1, {
         filter: pb.filter('garden_owner = {:owner} && actor != {:owner}', { owner: gardenOwnerId }),
         sort: '-created',
         fields: 'id,created',
         skipTotal: true,
       });
-      const relevantActivities = result.items;
-
-      if (relevantActivities.length === 0) {
-        console.log(`[ActivityService] No activities from other users found for ${gardenOwnerId}`);
-        return null;
-      }
-
-      const timestamp = relevantActivities[0].created;
-      console.log(`[ActivityService] Latest activity timestamp fetched:`, timestamp);
-      return timestamp;
+      return result.items.length > 0 ? result.items[0].created : null;
     } catch (error: any) {
-      // Log more details about the error
-      console.error('[ActivityService] Exception fetching latest activity timestamp:', {
-        message: error?.message,
-        status: error?.status,
-        data: error?.data,
-        originalError: error
-      });
+      console.warn('[ActivityService] Could not fetch latest activity:', error?.message);
       return null;
     }
   }
 
-  static async setLastCheckedActivityAt(userId: string): Promise<void> {
+  /**
+   * Remember that the user has seen their activity up to `newestSeen`.
+   */
+  static async setLastCheckedActivityAt(userId: string, newestSeen?: string | null): Promise<void> {
+    // Prefer the newest activity's server timestamp: comparing the server's
+    // `created` against the phone's clock made the red dot miss activity when
+    // the phone ran fast.
+    const seenMs = parsePocketBaseDate(newestSeen);
+    const value = seenMs !== null ? new Date(seenMs).toISOString() : new Date().toISOString();
     try {
-      console.log(`[ActivityService] Setting last_checked_activity_at for user: ${userId}`);
-
-      await pb.collection('users').update(userId, {
-        last_checked_activity_at: new Date().toISOString()
-      });
-
-      console.log(`[ActivityService] last_checked_activity_at set successfully for user: ${userId}`);
+      await pb.collection('users').update(userId, { last_checked_activity_at: value });
     } catch (error) {
-      console.error('[ActivityService] Exception setting last_checked_activity_at:', error);
-      throw error;
+      console.warn('[ActivityService] Could not save last checked time:', error);
     }
+  }
+
+  /**
+   * True when someone else did something in this user's garden after they
+   * last opened the log.
+   */
+  static async hasUnseenActivity(userId: string, lastCheckedAt: string | null | undefined): Promise<boolean> {
+    const latest = parsePocketBaseDate(await this.getLatestActivityTimestamp(userId));
+    if (latest === null) return false;
+    const lastChecked = parsePocketBaseDate(lastCheckedAt);
+    return lastChecked === null || latest > lastChecked;
   }
 
   /**
@@ -146,23 +144,7 @@ export class ActivityService {
         };
       }
 
-      const activities: GardenActivity[] = result.items.map((item: any) => {
-        const owner = item.expand?.garden_owner;
-        const selfieField = owner && (owner.selfie_sunny || owner.selfie_cloudy || owner.selfie_rainy);
-        return {
-          id: item.id,
-          garden_owner: item.garden_owner,
-          actor: item.actor,
-          activity_type: item.activity_type,
-          plant: item.plant,
-          planted_plant: item.planted_plant,
-          plant_name: item.plant_name,
-          actor_name: item.actor_name,
-          garden_owner_name: owner?.full_name || 'Unknown',
-          garden_owner_selfie: selfieField ? pb.files.getURL(owner, selfieField) : undefined,
-          created: item.created,
-        };
-      });
+      const activities: GardenActivity[] = result.items.map(toGardenActivity);
 
       const hasMore = result.totalPages > (page + 1);
 
@@ -196,18 +178,9 @@ export class ActivityService {
       pb.filter('garden_owner = {:id} || actor = {:id}', { id: gardenOwnerId }),
       (action, record) => {
         if (action !== 'create') return;
-        onActivity({
-          id: record.id,
-          garden_owner: record.garden_owner,
-          actor: record.actor,
-          activity_type: record.activity_type,
-          plant: record.plant,
-          planted_plant: record.planted_plant,
-          plant_name: record.plant_name,
-          actor_name: record.actor_name,
-          created: record.created,
-        });
-      }
+        onActivity(toGardenActivity(record));
+      },
+      { expand: 'garden_owner' }
     );
     return { unsubscribe };
   }
